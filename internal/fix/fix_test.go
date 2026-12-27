@@ -1,0 +1,100 @@
+package fix
+
+import (
+	"math"
+	"testing"
+
+	"github.com/finngebauer/gpxlint/internal/gpx"
+	"github.com/finngebauer/gpxlint/internal/lint"
+)
+
+func ele(v float64) *float64 { return &v }
+
+func TestFixResolvesAllFixableIssues(t *testing.T) {
+	// Build a 950-point route with: duplicates, teleport spike, 100m spur, elevation spike, missing ele, and HR metadata
+	const stepM = 20.0
+	degLat := stepM / 111195.0
+	degLon := 1.0 / (111195.0 * math.Cos(55.70*math.Pi/180.0))
+
+	pts := make([]gpx.Point, 0, 960)
+	for i := 0; i < 950; i++ {
+		pts = append(pts, gpx.Point{
+			Lat:        55.70 + float64(i)*degLat,
+			Lon:        12.40 + 0.002*math.Sin(float64(i)/40.0),
+			Ele:        ele(25.0),
+			Time:       "2026-12-27T10:00:00Z",
+			Extensions: &gpx.RawBlock{InnerXML: "<gpxtpx:hr>148</gpxtpx:hr>"},
+		})
+	}
+	// Duplicate at index 50
+	pts[51] = pts[50].Clone()
+	// Teleport spike at index 150
+	pts[150].Lon += 0.01
+	// Elevation spike at index 300
+	pts[300].Ele = ele(120.0)
+	// Missing elevation at index 350
+	pts[350].Ele = nil
+
+	// Insert a 100m spur after index 500
+	a := pts[500]
+	spur := []gpx.Point{
+		{Lat: a.Lat, Lon: a.Lon + 50*degLon, Ele: ele(25)},
+		{Lat: a.Lat, Lon: a.Lon + 100*degLon, Ele: ele(25)},
+		{Lat: a.Lat + 0.00001, Lon: a.Lon + 50*degLon, Ele: ele(25)},
+		{Lat: a.Lat + 0.00002, Lon: a.Lon, Ele: ele(25)},
+	}
+	withSpur := append([]gpx.Point{}, pts[:501]...)
+	withSpur = append(withSpur, spur...)
+	withSpur = append(withSpur, pts[501:]...)
+
+	doc := &gpx.Document{
+		Tracks: []gpx.Track{{Name: "Messy", Segments: []gpx.Segment{{Points: withSpur}}}},
+	}
+
+	// Verify dirty doc has multiple warnings before fix
+	lintOpts := lint.DefaultOptions()
+	lintOpts.Target = "komoot"
+	before, err := lint.Check(doc, "messy.gpx", lintOpts)
+	if err != nil {
+		t.Fatalf("lint before failed: %v", err)
+	}
+	if before.WarningCount < 4 {
+		t.Fatalf("expected >=4 warnings before fix, got %d (%+v)", before.WarningCount, before.Issues)
+	}
+
+	// Apply fix targeting Komoot + strip metadata
+	fixOpts := Options{
+		Target:          "komoot",
+		StripExtensions: true,
+		TrimPrivacyM:    200,
+	}
+	cleaned, sum, err := Apply(doc, fixOpts)
+	if err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+
+	if sum.DuplicatesRemoved == 0 {
+		t.Errorf("expected duplicates removed")
+	}
+	if sum.TeleportsRemoved == 0 {
+		t.Errorf("expected teleport spike removed")
+	}
+	if sum.SpursRemoved == 0 {
+		t.Errorf("expected spur removed")
+	}
+	if sum.EleSpikesFixed == 0 || sum.EleMissingFilled == 0 {
+		t.Errorf("expected elevation spike fixed and missing ele filled, got %+v", sum)
+	}
+	if !sum.Simplified || cleaned.TotalPoints() > 800 {
+		t.Errorf("expected Komoot simplification <= 800 pts, got %d", cleaned.TotalPoints())
+	}
+
+	// Re-lint cleaned doc — should have 0 issues!
+	after, err := lint.Check(cleaned, "clean.gpx", lintOpts)
+	if err != nil {
+		t.Fatalf("lint after failed: %v", err)
+	}
+	if len(after.Issues) != 0 {
+		t.Fatalf("expected 0 issues after fix, got %+v", after.Issues)
+	}
+}

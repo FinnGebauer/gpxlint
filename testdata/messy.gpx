@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="gpxlint-testdata" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Hareskov Messy Route</name>
+    <trkseg>
+      <trkpt lat="55.77000" lon="12.40000"><ele>24.0</ele><time>2026-12-27T09:00:00Z</time><extensions><gpxtpx:hr>138</gpxtpx:hr></extensions></trkpt>
+      <trkpt lat="55.77000" lon="12.40000"><ele>24.0</ele><time>2026-12-27T09:00:02Z</time></trkpt>
+      <trkpt lat="55.77200" lon="12.40050"><ele>26.0</ele><time>2026-12-27T09:01:00Z</time></trkpt>
+      <trkpt lat="55.77400" lon="12.40200"><ele>29.5</ele><time>2026-12-27T09:02:00Z</time></trkpt>
+      <!-- Accidental 120m out-and-back spur -->
+      <trkpt lat="55.77400" lon="12.40300"><ele>29.5</ele><time>2026-12-27T09:02:15Z</time></trkpt>
+      <trkpt lat="55.77400" lon="12.40395"><ele>30.0</ele><time>2026-12-27T09:02:30Z</time></trkpt>
+      <trkpt lat="55.77402" lon="12.40300"><ele>29.5</ele><time>2026-12-27T09:02:45Z</time></trkpt>
+      <trkpt lat="55.77404" lon="12.40200"><ele>29.5</ele><time>2026-12-27T09:03:00Z</time></trkpt>
+      <!-- Elevation spike (+85m glitch) -->
+      <trkpt lat="55.77600" lon="12.40500"><ele>118.0</ele><time>2026-12-27T09:04:00Z</time></trkpt>
+      <trkpt lat="55.77750" lon="12.40900"><ele>36.0</ele><time>2026-12-27T09:05:00Z</time></trkpt>
+      <!-- GPS teleport spike -->
+      <trkpt lat="55.78250" lon="12.41600"><ele>35.0</ele><time>2026-12-27T09:05:15Z</time></trkpt>
+      <trkpt lat="55.77700" lon="12.41400"><ele>35.0</ele><time>2026-12-27T09:06:00Z</time></trkpt>
+      <trkpt lat="55.77500" lon="12.41800"><ele>31.0</ele><time>2026-12-27T09:07:00Z</time></trkpt>
+      <trkpt lat="55.77250" lon="12.41900"><ele>28.0</ele><time>2026-12-27T09:08:00Z</time></trkpt>
+      <trkpt lat="55.77050" lon="12.41500"><ele>26.0</ele><time>2026-12-27T09:09:00Z</time></trkpt>
+      <trkpt lat="55.76950" lon="12.41000"><ele>25.0</ele><time>2026-12-27T09:10:00Z</time></trkpt>
+      <trkpt lat="55.76980" lon="12.40400"><ele>24.5</ele><time>2026-12-27T09:11:00Z</time></trkpt>
+      <trkpt lat="55.77000" lon="12.40000"><ele>24.0</ele><time>2026-12-27T09:12:00Z</time></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

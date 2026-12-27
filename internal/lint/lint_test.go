@@ -1,0 +1,177 @@
+package lint
+
+import (
+	"math"
+	"testing"
+
+	"github.com/finngebauer/gpxlint/internal/gpx"
+)
+
+func ele(v float64) *float64 { return &v }
+
+// makeStraightTrack creates n points heading north from (55.70, 12.40) spaced by stepMeters.
+func makeStraightTrack(n int, stepMeters float64) []gpx.Point {
+	degLat := stepMeters / 111195.0
+	pts := make([]gpx.Point, n)
+	for i := 0; i < n; i++ {
+		pts[i] = gpx.Point{
+			Lat: 55.70 + float64(i)*degLat,
+			Lon: 12.40,
+			Ele: ele(20.0),
+		}
+	}
+	return pts
+}
+
+func docFromPoints(pts []gpx.Point) *gpx.Document {
+	return &gpx.Document{
+		Tracks: []gpx.Track{
+			{
+				Name:     "Test Track",
+				Segments: []gpx.Segment{{Points: pts}},
+			},
+		},
+	}
+}
+
+func hasCode(r *Report, code string) bool {
+	for _, iss := range r.Issues {
+		if iss.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCleanTrackHasNoIssues(t *testing.T) {
+	pts := makeStraightTrack(50, 50) // 2.5 km clean track
+	rep, err := Check(docFromPoints(pts), "clean.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if len(rep.Issues) != 0 {
+		t.Fatalf("expected 0 issues on clean track, got %+v", rep.Issues)
+	}
+}
+
+func TestEmptyTrackTriggersE001(t *testing.T) {
+	rep, err := Check(&gpx.Document{}, "empty.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if !hasCode(rep, "E001") {
+		t.Fatalf("expected E001 on empty doc, got %+v", rep.Issues)
+	}
+}
+
+func TestSpurDetectionW001(t *testing.T) {
+	pts := makeStraightTrack(40, 50) // 2 km track
+	// Insert a 100m east-and-back spur right after index 20
+	anchor := pts[20]
+	degLon := 1.0 / (111195.0 * math.Cos(anchor.Lat*math.Pi/180.0))
+	spur := []gpx.Point{
+		{Lat: anchor.Lat, Lon: anchor.Lon + 50*degLon, Ele: ele(20)},
+		{Lat: anchor.Lat, Lon: anchor.Lon + 100*degLon, Ele: ele(20)},
+		{Lat: anchor.Lat + 0.00001, Lon: anchor.Lon + 50*degLon, Ele: ele(20)},
+		{Lat: anchor.Lat + 0.00002, Lon: anchor.Lon, Ele: ele(20)},
+	}
+	combined := append([]gpx.Point{}, pts[:21]...)
+	combined = append(combined, spur...)
+	combined = append(combined, pts[21:]...)
+
+	rep, err := Check(docFromPoints(combined), "spur.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if !hasCode(rep, "W001") {
+		t.Fatalf("expected W001 spur warning, got %+v", rep.Issues)
+	}
+}
+
+func TestRealLoopDoesNotFalsePositiveW001(t *testing.T) {
+	// A circular 600m-perimeter scenic loop (radius ~95m) should NOT be flagged as a slim spur!
+	const n = 40
+	const radiusM = 95.0
+	centerLat, centerLon := 55.70, 12.40
+	degLat := 1.0 / 111195.0
+	degLon := 1.0 / (111195.0 * math.Cos(centerLat*math.Pi/180.0))
+
+	pts := make([]gpx.Point, 0, n+20)
+	// Approach
+	for i := 0; i < 10; i++ {
+		pts = append(pts, gpx.Point{Lat: centerLat - float64(10-i)*50*degLat, Lon: centerLon + radiusM*degLon, Ele: ele(20)})
+	}
+	// Circle
+	for i := 0; i <= n; i++ {
+		theta := 2 * math.Pi * float64(i) / float64(n)
+		pts = append(pts, gpx.Point{
+			Lat: centerLat + radiusM*math.Sin(theta)*degLat,
+			Lon: centerLon + radiusM*math.Cos(theta)*degLon,
+			Ele: ele(20),
+		})
+	}
+	// Continue north
+	for i := 1; i <= 10; i++ {
+		pts = append(pts, gpx.Point{Lat: centerLat + float64(i)*50*degLat, Lon: centerLon + radiusM*degLon, Ele: ele(20)})
+	}
+
+	rep, err := Check(docFromPoints(pts), "circle.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if hasCode(rep, "W001") {
+		t.Fatalf("false positive W001 on real circular loop: %+v", rep.Issues)
+	}
+}
+
+func TestTeleportAndElevationSpikesW002W003(t *testing.T) {
+	pts := makeStraightTrack(30, 50)
+	// Teleport spike at index 10 (~500m east)
+	pts[10].Lon += 0.008
+	// Elevation spike at index 20 (+80m)
+	pts[20].Ele = ele(100.0)
+
+	rep, err := Check(docFromPoints(pts), "glitches.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if !hasCode(rep, "W002") {
+		t.Fatalf("expected W002 teleport warning, got %+v", rep.Issues)
+	}
+	if !hasCode(rep, "W003") {
+		t.Fatalf("expected W003 elevation spike warning, got %+v", rep.Issues)
+	}
+}
+
+func TestDuplicatesAndKomootDensityW004W005(t *testing.T) {
+	pts := makeStraightTrack(900, 15)
+	// Inject duplicate consecutive point
+	pts[50] = pts[49].Clone()
+
+	opts := DefaultOptions()
+	opts.Target = "komoot"
+	rep, err := Check(docFromPoints(pts), "dense.gpx", opts)
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if !hasCode(rep, "W004") {
+		t.Fatalf("expected W004 duplicate warning")
+	}
+	if !hasCode(rep, "W005") {
+		t.Fatalf("expected W005 komoot density warning")
+	}
+}
+
+func TestPrivacyMetadataW007(t *testing.T) {
+	pts := makeStraightTrack(10, 50)
+	pts[0].Time = "2026-12-27T09:00:00Z"
+	pts[0].Extensions = &gpx.RawBlock{InnerXML: "<gpxtpx:TrackPointExtension><gpxtpx:hr>152</gpxtpx:hr></gpxtpx:TrackPointExtension>"}
+
+	rep, err := Check(docFromPoints(pts), "private.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if !hasCode(rep, "W007") {
+		t.Fatalf("expected W007 privacy info finding, got %+v", rep.Issues)
+	}
+}

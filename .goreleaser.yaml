@@ -1,0 +1,45 @@
+version: 2
+
+project_name: gpxlint
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - main: ./cmd/gpxlint
+    binary: gpxlint
+    env:
+      - CGO_ENABLED=0
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - format: tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        format: zip
+
+checksum:
+  name_template: "checksums.txt"
+
+brews:
+  - name: gpxlint
+    repository:
+      owner: finngebauer
+      name: homebrew-tap
+    directory: Formula
+    homepage: "https://github.com/finngebauer/gpxlint"
+    description: "A fast, zero-dependency semantic linter and fixer for GPX routes"
+    license: "MIT"
+    test: |
+      system "#{bin}/gpxlint", "version"

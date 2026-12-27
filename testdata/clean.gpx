@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="gpxlint-testdata" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Hareskov Clean Mini Loop</name>
+    <trkseg>
+      <trkpt lat="55.77000" lon="12.40000"><ele>24.0</ele></trkpt>
+      <trkpt lat="55.77200" lon="12.40050"><ele>26.0</ele></trkpt>
+      <trkpt lat="55.77400" lon="12.40200"><ele>29.5</ele></trkpt>
+      <trkpt lat="55.77600" lon="12.40500"><ele>34.0</ele></trkpt>
+      <trkpt lat="55.77750" lon="12.40900"><ele>38.0</ele></trkpt>
+      <trkpt lat="55.77700" lon="12.41400"><ele>35.0</ele></trkpt>
+      <trkpt lat="55.77500" lon="12.41800"><ele>31.0</ele></trkpt>
+      <trkpt lat="55.77250" lon="12.41900"><ele>28.0</ele></trkpt>
+      <trkpt lat="55.77050" lon="12.41500"><ele>26.0</ele></trkpt>
+      <trkpt lat="55.76950" lon="12.41000"><ele>25.0</ele></trkpt>
+      <trkpt lat="55.76980" lon="12.40400"><ele>24.5</ele></trkpt>
+      <trkpt lat="55.77000" lon="12.40000"><ele>24.0</ele></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

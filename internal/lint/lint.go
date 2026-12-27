@@ -1,0 +1,553 @@
+package lint
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"github.com/finngebauer/gpxlint/internal/gpx"
+)
+
+// Options configures a lint run.
+type Options struct {
+	Target          string
+	MaxSpurPathM    float64 // Max total out-and-back path length considered a spur (default 600m => 300m out)
+	MinSpurApexM    float64 // Min apex distance from anchor to distinguish from GPS jitter (default 15m)
+	SpurCloseRadius float64 // Max distance between entry and exit point of spur (default 25m)
+}
+
+// DefaultOptions returns sensible default lint options.
+func DefaultOptions() Options {
+	return Options{
+		Target:          "generic",
+		MaxSpurPathM:    600.0,
+		MinSpurApexM:    15.0,
+		SpurCloseRadius: 25.0,
+	}
+}
+
+// Issue represents a single lint diagnostic on a GPX document.
+type Issue struct {
+	Code       string   `json:"code"`
+	Severity   Severity `json:"severity"`
+	Message    string   `json:"message"`
+	DistanceKm *float64 `json:"distance_km,omitempty"`
+	Fixable    bool     `json:"fixable"`
+	TrackIndex int      `json:"track_index,omitempty"`
+	SegIndex   int      `json:"segment_index,omitempty"`
+	PointIndex int      `json:"point_index"`
+	EndIndex   int      `json:"end_index,omitempty"`
+}
+
+// Report is the complete output of linting a GPX document.
+type Report struct {
+	File         string         `json:"file"`
+	Target       string         `json:"target"`
+	Stats        gpx.RouteStats `json:"stats"`
+	Issues       []Issue        `json:"issues"`
+	ErrorCount   int            `json:"error_count"`
+	WarningCount int            `json:"warning_count"`
+	InfoCount    int            `json:"info_count"`
+	FixableCount int            `json:"fixable_count"`
+}
+
+// HasProblems returns true if the report contains any errors or warnings (or infos in strict mode).
+func (r *Report) HasProblems(strict bool) bool {
+	if r.ErrorCount > 0 || r.WarningCount > 0 {
+		return true
+	}
+	return strict && r.InfoCount > 0
+}
+
+// Check runs all lint rules against a GPX document.
+func Check(doc *gpx.Document, filename string, opts Options) (*Report, error) {
+	if opts.MaxSpurPathM <= 0 {
+		opts.MaxSpurPathM = 600.0
+	}
+	if opts.MinSpurApexM <= 0 {
+		opts.MinSpurApexM = 15.0
+	}
+	if opts.SpurCloseRadius <= 0 {
+		opts.SpurCloseRadius = 25.0
+	}
+	preset, err := GetTargetPreset(opts.Target)
+	if err != nil {
+		return nil, err
+	}
+
+	report := &Report{
+		File:   filename,
+		Target: preset.Name,
+		Stats:  gpx.ComputeStats(doc),
+		Issues: []Issue{},
+	}
+
+	if doc.TotalPoints() == 0 {
+		report.Issues = append(report.Issues, Issue{
+			Code:       "E001",
+			Severity:   SeverityError,
+			Message:    "No trackpoints or routepoints found in GPX file",
+			PointIndex: -1,
+		})
+		finalizeCounts(report)
+		return report, nil
+	}
+
+	// Lint every track segment
+	for ti, trk := range doc.Tracks {
+		for si, seg := range trk.Segments {
+			issues := checkPointSequence(seg.Points, ti, si, opts)
+			report.Issues = append(report.Issues, issues...)
+		}
+	}
+	// Lint every route
+	for ri, rte := range doc.Routes {
+		issues := checkPointSequence(rte.Points, ri, -1, opts)
+		report.Issues = append(report.Issues, issues...)
+	}
+
+	// File-level W005: Point density bloat
+	totalPts := doc.TotalPoints()
+	if totalPts > preset.MaxPoints {
+		report.Issues = append(report.Issues, Issue{
+			Code:       "W005",
+			Severity:   SeverityWarning,
+			Message:    fmt.Sprintf("%d pts — %s", totalPts, preset.Recommendation),
+			Fixable:    true,
+			PointIndex: -1,
+		})
+	}
+
+	// File-level W007: Privacy / fitness metadata check
+	if metaIssue := checkPrivacyMetadata(doc); metaIssue != nil {
+		report.Issues = append(report.Issues, *metaIssue)
+	}
+
+	// Sort issues: spatial issues in order of distance_km, then file-level issues at the bottom
+	sort.SliceStable(report.Issues, func(i, j int) bool {
+		di, dj := report.Issues[i].DistanceKm, report.Issues[j].DistanceKm
+		if di == nil && dj == nil {
+			return report.Issues[i].Code < report.Issues[j].Code
+		}
+		if di == nil {
+			return false
+		}
+		if dj == nil {
+			return true
+		}
+		return *di < *dj
+	})
+
+	finalizeCounts(report)
+	return report, nil
+}
+
+func finalizeCounts(r *Report) {
+	for _, iss := range r.Issues {
+		switch iss.Severity {
+		case SeverityError:
+			r.ErrorCount++
+		case SeverityWarning:
+			r.WarningCount++
+		case SeverityInfo:
+			r.InfoCount++
+		}
+		if iss.Fixable {
+			r.FixableCount++
+		}
+	}
+}
+
+func kmPtr(meters float64) *float64 {
+	v := math.Round(meters/100.0) / 10.0 // 1 decimal place
+	return &v
+}
+
+func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []Issue {
+	var issues []Issue
+	n := len(pts)
+	if n == 0 {
+		return issues
+	}
+
+	cum := gpx.CumulativeDistances(pts)
+	totalDist := cum[n-1]
+
+	// E001: Coordinate validity
+	for i, p := range pts {
+		if math.IsNaN(p.Lat) || math.IsNaN(p.Lon) || p.Lat < -90 || p.Lat > 90 || p.Lon < -180 || p.Lon > 180 {
+			issues = append(issues, Issue{
+				Code:       "E001",
+				Severity:   SeverityError,
+				Message:    fmt.Sprintf("Invalid coordinates (lat=%.6f, lon=%.6f)", p.Lat, p.Lon),
+				DistanceKm: kmPtr(cum[i]),
+				TrackIndex: trackIdx,
+				SegIndex:   segIdx,
+				PointIndex: i,
+			})
+		} else if p.Lat == 0 && p.Lon == 0 {
+			issues = append(issues, Issue{
+				Code:       "E001",
+				Severity:   SeverityError,
+				Message:    "Point located at Null Island (0, 0) — likely corrupt GPS record",
+				DistanceKm: kmPtr(cum[i]),
+				TrackIndex: trackIdx,
+				SegIndex:   segIdx,
+				PointIndex: i,
+			})
+		}
+	}
+
+	// W004: Duplicates and non-monotonic timestamps
+	dupCount := 0
+	var firstDupKm *float64
+	nonMonoCount := 0
+	var firstNonMonoKm *float64
+	var lastTimeOK bool
+	var lastTimeVal int64
+
+	for i := 0; i < n; i++ {
+		if i > 0 && gpx.Dist(pts[i-1], pts[i]) < 0.1 {
+			if dupCount == 0 {
+				firstDupKm = kmPtr(cum[i])
+			}
+			dupCount++
+		}
+		if t, ok := pts[i].ParsedTime(); ok {
+			ns := t.UnixNano()
+			if lastTimeOK && ns < lastTimeVal {
+				if nonMonoCount == 0 {
+					firstNonMonoKm = kmPtr(cum[i])
+				}
+				nonMonoCount++
+			}
+			lastTimeVal = ns
+			lastTimeOK = true
+		}
+	}
+	if dupCount > 0 {
+		issues = append(issues, Issue{
+			Code:       "W004",
+			Severity:   SeverityWarning,
+			Message:    fmt.Sprintf("%d duplicate consecutive point(s) (< 0.1m apart)", dupCount),
+			DistanceKm: firstDupKm,
+			Fixable:    true,
+			TrackIndex: trackIdx,
+			SegIndex:   segIdx,
+			PointIndex: -1,
+		})
+	}
+	if nonMonoCount > 0 {
+		issues = append(issues, Issue{
+			Code:       "W004",
+			Severity:   SeverityWarning,
+			Message:    fmt.Sprintf("%d non-monotonic timestamp(s) going backwards in time", nonMonoCount),
+			DistanceKm: firstNonMonoKm,
+			Fixable:    false,
+			TrackIndex: trackIdx,
+			SegIndex:   segIdx,
+			PointIndex: -1,
+		})
+	}
+
+	// W002: GPS teleport spikes & large gaps
+	spikeSet := make(map[int]bool)
+	for i := 1; i < n-1; i++ {
+		dPrev := gpx.Dist(pts[i-1], pts[i])
+		dNext := gpx.Dist(pts[i], pts[i+1])
+		dBridge := gpx.Dist(pts[i-1], pts[i+1])
+		if dPrev > 150 && dNext > 150 && dBridge < 0.25*(dPrev+dNext) {
+			spikeSet[i] = true
+			issues = append(issues, Issue{
+				Code:       "W002",
+				Severity:   SeverityWarning,
+				Message:    fmt.Sprintf("GPS teleport spike (%.0fm jump and immediate return)", (dPrev+dNext)/2),
+				DistanceKm: kmPtr(cum[i]),
+				Fixable:    true,
+				TrackIndex: trackIdx,
+				SegIndex:   segIdx,
+				PointIndex: i,
+			})
+		}
+	}
+	for i := 1; i < n; i++ {
+		if spikeSet[i] || spikeSet[i-1] {
+			continue
+		}
+		d := gpx.Dist(pts[i-1], pts[i])
+		if d > 1000 {
+			issues = append(issues, Issue{
+				Code:       "W002",
+				Severity:   SeverityWarning,
+				Message:    fmt.Sprintf("Large gap (%.2f km) between consecutive points — disconnected segment?", d/1000.0),
+				DistanceKm: kmPtr(cum[i-1]),
+				Fixable:    false,
+				TrackIndex: trackIdx,
+				SegIndex:   segIdx,
+				PointIndex: i,
+			})
+		}
+	}
+
+	// W003: Elevation anomalies & missing <ele>
+	missingEle := 0
+	for _, p := range pts {
+		if p.Ele == nil {
+			missingEle++
+		}
+	}
+	if missingEle == n {
+		issues = append(issues, Issue{
+			Code:       "W003",
+			Severity:   SeverityInfo,
+			Message:    "No elevation data (<ele>) present in track",
+			Fixable:    false,
+			TrackIndex: trackIdx,
+			SegIndex:   segIdx,
+			PointIndex: -1,
+		})
+	} else if missingEle > 0 {
+		issues = append(issues, Issue{
+			Code:       "W003",
+			Severity:   SeverityWarning,
+			Message:    fmt.Sprintf("%d of %d points missing <ele> tags", missingEle, n),
+			Fixable:    true,
+			TrackIndex: trackIdx,
+			SegIndex:   segIdx,
+			PointIndex: -1,
+		})
+	}
+	for i := 1; i < n-1; i++ {
+		if pts[i].Ele == nil || pts[i-1].Ele == nil || pts[i+1].Ele == nil {
+			continue
+		}
+		ePrev, eCur, eNext := *pts[i-1].Ele, *pts[i].Ele, *pts[i+1].Ele
+		dPrev := gpx.Dist(pts[i-1], pts[i])
+		dNext := gpx.Dist(pts[i], pts[i+1])
+		ratio := 0.5
+		if dPrev+dNext > 0 {
+			ratio = dPrev / (dPrev + dNext)
+		}
+		interp := ePrev + ratio*(eNext-ePrev)
+		delta := eCur - interp
+		jumpPrev := eCur - ePrev
+		jumpNext := eCur - eNext
+
+		// Single-point spike (shoots up or down and immediately returns)
+		isSpike := math.Abs(delta) >= 15.0 && ((jumpPrev >= 15.0 && jumpNext >= 15.0) || (jumpPrev <= -15.0 && jumpNext <= -15.0))
+		if isSpike {
+			issues = append(issues, Issue{
+				Code:       "W003",
+				Severity:   SeverityWarning,
+				Message:    fmt.Sprintf("Elevation spike (%+.0fm over %.0fm) — GPS/DEM glitch", delta, math.Max(dPrev, 1)),
+				DistanceKm: kmPtr(cum[i]),
+				Fixable:    true,
+				TrackIndex: trackIdx,
+				SegIndex:   segIdx,
+				PointIndex: i,
+			})
+		}
+	}
+
+	// W001: Out-and-back spurs
+	spurs := DetectSpurs(pts, cum, totalDist, opts)
+	inSpur := make([]bool, n)
+	for _, sp := range spurs {
+		for idx := sp.Start; idx <= sp.End; idx++ {
+			inSpur[idx] = true
+		}
+		issues = append(issues, Issue{
+			Code:       "W001",
+			Severity:   SeverityWarning,
+			Message:    fmt.Sprintf("Out-and-back spur (%.0fm detour) — likely routing artifact", sp.ApexMeters),
+			DistanceKm: kmPtr(cum[sp.Start]),
+			Fixable:    true,
+			TrackIndex: trackIdx,
+			SegIndex:   segIdx,
+			PointIndex: sp.Start,
+			EndIndex:   sp.End,
+		})
+	}
+
+	// W006: Track self-intersections (figure-8 crossings)
+	if n >= 8 && totalDist > 200 {
+		lastReportedKm := -1.0
+		for a := 0; a < n-4; a++ {
+			if inSpur[a] || inSpur[a+1] || spikeSet[a] || spikeSet[a+1] {
+				continue
+			}
+			for b := a + 4; b < n-1; b++ {
+				if inSpur[b] || inSpur[b+1] || spikeSet[b] || spikeSet[b+1] {
+					continue
+				}
+				// Must be separated by at least 150m along the track
+				if cum[b]-cum[a] < 150 {
+					continue
+				}
+				// Ignore natural start/end loop closure within 60m of start & end
+				if cum[a] < 60 && totalDist-cum[b+1] < 60 {
+					continue
+				}
+				if gpx.SegmentsIntersect(pts[a], pts[a+1], pts[b], pts[b+1]) {
+					curKm := cum[a] / 1000.0
+					if lastReportedKm < 0 || curKm-lastReportedKm > 0.1 {
+						issues = append(issues, Issue{
+							Code:       "W006",
+							Severity:   SeverityInfo,
+							Message:    fmt.Sprintf("Track self-intersection (crosses km %.1f)", cum[b]/1000.0),
+							DistanceKm: kmPtr(cum[a]),
+							Fixable:    false,
+							TrackIndex: trackIdx,
+							SegIndex:   segIdx,
+							PointIndex: a,
+							EndIndex:   b,
+						})
+						lastReportedKm = curKm
+					}
+					break
+				}
+			}
+		}
+	}
+
+	return issues
+}
+
+// Spur represents a detected out-and-back detour from Start to End.
+type Spur struct {
+	Start      int
+	End        int
+	ApexIndex  int
+	ApexMeters float64
+	PathMeters float64
+}
+
+// DetectSpurs finds short out-and-back spur artifacts along a point sequence.
+func DetectSpurs(pts []gpx.Point, cum []float64, totalDist float64, opts Options) []Spur {
+	n := len(pts)
+	if n < 4 || totalDist < 100 {
+		return nil
+	}
+
+	var spurs []Spur
+	for i := 0; i < n-2; i++ {
+		bestJ := -1
+		for j := i + 2; j < n; j++ {
+			pathLen := cum[j] - cum[i]
+			if pathLen > opts.MaxSpurPathM {
+				break
+			}
+			// Never treat more than half the whole track as an accidental spur
+			if pathLen > 0.5*totalDist {
+				break
+			}
+			if gpx.Dist(pts[i], pts[j]) <= opts.SpurCloseRadius {
+				bestJ = j
+			}
+		}
+		if bestJ == -1 {
+			continue
+		}
+
+		// Find apex (furthest point from anchor pts[i])
+		apexIdx := i
+		apexDist := 0.0
+		for k := i + 1; k < bestJ; k++ {
+			d := gpx.Dist(pts[i], pts[k])
+			if d > apexDist {
+				apexDist = d
+				apexIdx = k
+			}
+		}
+		if apexDist < opts.MinSpurApexM {
+			continue
+		}
+
+		pathLen := cum[bestJ] - cum[i]
+		// An out-and-back spur has path length close to 2 * apexDist
+		if pathLen < 1.75*apexDist || pathLen > 3.2*apexDist {
+			continue
+		}
+
+		// Slimness check: every point on the return leg (apex..bestJ) must stay close to the outbound leg (i..apex)
+		maxAllowedWidth := math.Max(22.0, 0.22*apexDist)
+		isSlim := true
+		for m := apexIdx + 1; m < bestJ; m++ {
+			minToOutbound := math.MaxFloat64
+			for o := i; o < apexIdx; o++ {
+				d := gpx.PointToSegmentDistMeters(pts[m], pts[o], pts[o+1])
+				if d < minToOutbound {
+					minToOutbound = d
+				}
+			}
+			if minToOutbound > maxAllowedWidth {
+				isSlim = false
+				break
+			}
+		}
+		if !isSlim {
+			continue
+		}
+
+		spurs = append(spurs, Spur{
+			Start:      i,
+			End:        bestJ,
+			ApexIndex:  apexIdx,
+			ApexMeters: apexDist,
+			PathMeters: pathLen,
+		})
+		i = bestJ // skip past this spur
+	}
+	return spurs
+}
+
+func checkPrivacyMetadata(doc *gpx.Document) *Issue {
+	hasFitnessExt := false
+	hasTimestamps := false
+
+	inspect := func(pts []gpx.Point) {
+		for _, p := range pts {
+			if strings.TrimSpace(p.Time) != "" {
+				hasTimestamps = true
+			}
+			if p.Extensions != nil {
+				lower := strings.ToLower(p.Extensions.InnerXML)
+				if strings.Contains(lower, "hr") ||
+					strings.Contains(lower, "cad") ||
+					strings.Contains(lower, "power") ||
+					strings.Contains(lower, "atemp") ||
+					strings.Contains(lower, "trackpointextension") {
+					hasFitnessExt = true
+				}
+			}
+		}
+	}
+
+	for _, trk := range doc.Tracks {
+		for _, seg := range trk.Segments {
+			inspect(seg.Points)
+		}
+	}
+	for _, rte := range doc.Routes {
+		inspect(rte.Points)
+	}
+
+	if !hasFitnessExt && !hasTimestamps {
+		return nil
+	}
+	var parts []string
+	if hasFitnessExt {
+		parts = append(parts, "fitness extensions (HR/cadence/power)")
+	}
+	if hasTimestamps {
+		parts = append(parts, "per-point timestamps")
+	}
+	return &Issue{
+		Code:       "W007",
+		Severity:   SeverityInfo,
+		Message:    fmt.Sprintf("Contains %s — strip with --strip-extensions before sharing", strings.Join(parts, " & ")),
+		Fixable:    true,
+		PointIndex: -1,
+	}
+}
