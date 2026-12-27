@@ -11,16 +11,17 @@ const (
 	SeverityInfo    Severity = "info"
 )
 
-// RuleDef describes a built-in gpxlint rule.
+// RuleDef describes a built-in gpxo rule.
 type RuleDef struct {
 	Code        string   `json:"code"`
 	Name        string   `json:"name"`
 	Severity    Severity `json:"severity"`
 	Fixable     bool     `json:"fixable"`
+	RequiresOSM bool     `json:"requires_osm,omitempty"`
 	Description string   `json:"description"`
 }
 
-// AllRules is the catalog of all built-in gpxlint rules.
+// AllRules is the catalog of all built-in gpxo rules.
 var AllRules = []RuleDef{
 	{
 		Code:        "E001",
@@ -77,6 +78,38 @@ var AllRules = []RuleDef{
 		Severity:    SeverityInfo,
 		Fixable:     true,
 		Description: "Fitness extensions (HR, cadence, power) or per-point timestamps present before sharing.",
+	},
+	{
+		Code:        "W008",
+		Name:        "osm-access-restricted",
+		Severity:    SeverityWarning,
+		Fixable:     false,
+		RequiresOSM: true,
+		Description: "Restricted or prohibited access on OpenStreetMap (access=private/no, bicycle=no, steps, motorways, locked barriers).",
+	},
+	{
+		Code:        "W009",
+		Name:        "osm-rough-surface",
+		Severity:    SeverityWarning,
+		Fixable:     false,
+		RequiresOSM: true,
+		Description: "Surface or track quality unsuited for the chosen activity profile (e.g. gravel on road, grade4/5 or mud on gravel).",
+	},
+	{
+		Code:        "W010",
+		Name:        "osm-off-network",
+		Severity:    SeverityInfo,
+		Fixable:     false,
+		RequiresOSM: true,
+		Description: "Extended segment (> 150m) not matched to any OpenStreetMap road, track, or path.",
+	},
+	{
+		Code:        "W011",
+		Name:        "osm-surface-unknown",
+		Severity:    SeverityInfo,
+		Fixable:     false,
+		RequiresOSM: true,
+		Description: "High share (>= 25%) of matched route lacks OSM surface/tracktype tags.",
 	},
 }
 

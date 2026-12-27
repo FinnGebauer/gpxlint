@@ -6,15 +6,17 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/finngebauer/gpxlint/internal/gpx"
+	"github.com/finngebauer/gpxo/internal/gpx"
+	"github.com/finngebauer/gpxo/internal/osm"
 )
 
 // Options configures a lint run.
 type Options struct {
 	Target          string
-	MaxSpurPathM    float64 // Max total out-and-back path length considered a spur (default 600m => 300m out)
-	MinSpurApexM    float64 // Min apex distance from anchor to distinguish from GPS jitter (default 15m)
+	MaxSpurPathM    float64 // Max total out-and-back path length considered a spur (default 1200m => 600m out)
+	MinSpurApexM    float64 // Min apex distance from anchor to distinguish from GPS jitter (default 35m)
 	SpurCloseRadius float64 // Max distance between entry and exit point of spur (default 25m)
+	OSMAudit        *osm.AuditResult
 }
 
 // DefaultOptions returns sensible default lint options.
@@ -42,14 +44,15 @@ type Issue struct {
 
 // Report is the complete output of linting a GPX document.
 type Report struct {
-	File         string         `json:"file"`
-	Target       string         `json:"target"`
-	Stats        gpx.RouteStats `json:"stats"`
-	Issues       []Issue        `json:"issues"`
-	ErrorCount   int            `json:"error_count"`
-	WarningCount int            `json:"warning_count"`
-	InfoCount    int            `json:"info_count"`
-	FixableCount int            `json:"fixable_count"`
+	File         string           `json:"file"`
+	Target       string           `json:"target"`
+	Stats        gpx.RouteStats   `json:"stats"`
+	OSM          *osm.AuditResult `json:"osm,omitempty"`
+	Issues       []Issue          `json:"issues"`
+	ErrorCount   int              `json:"error_count"`
+	WarningCount int              `json:"warning_count"`
+	InfoCount    int              `json:"info_count"`
+	FixableCount int              `json:"fixable_count"`
 }
 
 // HasProblems returns true if the report contains any errors or warnings (or infos in strict mode).
@@ -122,6 +125,30 @@ func Check(doc *gpx.Document, filename string, opts Options) (*Report, error) {
 	// File-level W007: Privacy / fitness metadata check
 	if metaIssue := checkPrivacyMetadata(doc); metaIssue != nil {
 		report.Issues = append(report.Issues, *metaIssue)
+	}
+
+	// Optional OSM audit findings (W008–W011)
+	if opts.OSMAudit != nil {
+		report.OSM = opts.OSMAudit
+		for _, f := range opts.OSMAudit.Findings {
+			sev := SeverityWarning
+			if f.Severity == string(SeverityInfo) {
+				sev = SeverityInfo
+			} else if f.Severity == string(SeverityError) {
+				sev = SeverityError
+			}
+			report.Issues = append(report.Issues, Issue{
+				Code:       f.Code,
+				Severity:   sev,
+				Message:    f.Message,
+				DistanceKm: f.DistanceKm,
+				Fixable:    false,
+				TrackIndex: f.TrackIndex,
+				SegIndex:   f.SegIndex,
+				PointIndex: f.PointIndex,
+				EndIndex:   f.EndIndex,
+			})
+		}
 	}
 
 	// Sort issues: spatial issues in order of distance_km, then file-level issues at the bottom

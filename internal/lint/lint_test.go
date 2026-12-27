@@ -4,7 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/finngebauer/gpxlint/internal/gpx"
+	"github.com/finngebauer/gpxo/internal/gpx"
+	"github.com/finngebauer/gpxo/internal/osm"
 )
 
 func ele(v float64) *float64 { return &v }
@@ -173,5 +174,55 @@ func TestPrivacyMetadataW007(t *testing.T) {
 	}
 	if !hasCode(rep, "W007") {
 		t.Fatalf("expected W007 privacy info finding, got %+v", rep.Issues)
+	}
+}
+
+func TestOSMAuditMergesAndSortsByDistance(t *testing.T) {
+	pts := makeStraightTrack(30, 50) // ~1.45 km
+	pts[20].Ele = ele(100.0)         // W003 at km ~1.0
+
+	kmEarly := 0.2
+	opts := DefaultOptions()
+	opts.OSMAudit = &osm.AuditResult{
+		Profile: osm.ProfileGravel,
+		Surface: osm.SurfaceSummary{
+			TotalMeters: 1450,
+			PavedMeters: 1000,
+			RoughMeters: 450,
+			PavedPct:    69.0,
+			RoughPct:    31.0,
+		},
+		Findings: []osm.Finding{
+			{
+				Code:       "W009",
+				Severity:   "warning",
+				Message:    "Rough surface for gravel: tracktype=grade4 (450m)",
+				DistanceKm: &kmEarly,
+				PointIndex: 4,
+			},
+			{
+				Code:       "W011",
+				Severity:   "info",
+				Message:    "30% of matched route lacks OSM surface tags",
+				PointIndex: -1,
+			},
+		},
+	}
+
+	rep, err := Check(docFromPoints(pts), "osm.gpx", opts)
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if rep.OSM == nil || rep.OSM.Profile != osm.ProfileGravel {
+		t.Fatalf("expected report.OSM to be populated")
+	}
+	if len(rep.Issues) != 3 {
+		t.Fatalf("expected 3 issues (W009 at 0.2km, W003 at 1.0km, W011 file-level), got %+v", rep.Issues)
+	}
+	if rep.Issues[0].Code != "W009" || rep.Issues[1].Code != "W003" || rep.Issues[2].Code != "W011" {
+		t.Errorf("unexpected sort order: %s, %s, %s", rep.Issues[0].Code, rep.Issues[1].Code, rep.Issues[2].Code)
+	}
+	if rep.WarningCount != 2 || rep.InfoCount != 1 {
+		t.Errorf("expected 2 warnings & 1 info, got %d / %d", rep.WarningCount, rep.InfoCount)
 	}
 }

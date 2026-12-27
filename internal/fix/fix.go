@@ -3,8 +3,8 @@ package fix
 import (
 	"math"
 
-	"github.com/finngebauer/gpxlint/internal/gpx"
-	"github.com/finngebauer/gpxlint/internal/lint"
+	"github.com/finngebauer/gpxo/internal/gpx"
+	"github.com/finngebauer/gpxo/internal/lint"
 )
 
 // Options controls which fixes are applied to a GPX document.
