@@ -18,6 +18,7 @@ type Options struct {
 	KeepDuplicates  bool    // Skip W004 consecutive duplicate removal
 	StripExtensions bool    // Strip <extensions> and per-point <time> (W007)
 	TrimPrivacyM    float64 // Trim N meters from start and end of tracks/routes
+	MinSpurApexM    float64 // Minimum spur apex distance in meters (default 35m)
 }
 
 // DefaultOptions returns sensible default fix options.
@@ -57,6 +58,9 @@ func Apply(doc *gpx.Document, opts Options) (*gpx.Document, Summary, error) {
 
 	lintOpts := lint.DefaultOptions()
 	lintOpts.Target = preset.Name
+	if opts.MinSpurApexM > 0 {
+		lintOpts.MinSpurApexM = opts.MinSpurApexM
+	}
 
 	maxPts := preset.MaxPoints
 	if opts.MaxPoints > 0 {
@@ -97,9 +101,9 @@ func Apply(doc *gpx.Document, opts Options) (*gpx.Document, Summary, error) {
 			sum.TeleportsRemoved += removed
 		}
 
-		// 3. Snip out-and-back spurs (up to 2 passes for nested artifacts)
+		// 3. Snip out-and-back spurs until convergence (up to 5 passes for nested artifacts)
 		if !opts.KeepSpurs {
-			for pass := 0; pass < 2; pass++ {
+			for pass := 0; pass < 5; pass++ {
 				cum := gpx.CumulativeDistances(pts)
 				total := 0.0
 				if len(cum) > 0 {

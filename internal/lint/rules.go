@@ -34,7 +34,7 @@ var AllRules = []RuleDef{
 		Name:        "out-and-back-spur",
 		Severity:    SeverityWarning,
 		Fixable:     true,
-		Description: "Accidental short out-and-back spur or micro U-turn artifact (15m–300m).",
+		Description: "Accidental short out-and-back spur or micro U-turn artifact (35m–600m).",
 	},
 	{
 		Code:        "W002",

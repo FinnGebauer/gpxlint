@@ -21,8 +21,8 @@ type Options struct {
 func DefaultOptions() Options {
 	return Options{
 		Target:          "generic",
-		MaxSpurPathM:    600.0,
-		MinSpurApexM:    15.0,
+		MaxSpurPathM:    1200.0,
+		MinSpurApexM:    35.0,
 		SpurCloseRadius: 25.0,
 	}
 }
@@ -63,10 +63,10 @@ func (r *Report) HasProblems(strict bool) bool {
 // Check runs all lint rules against a GPX document.
 func Check(doc *gpx.Document, filename string, opts Options) (*Report, error) {
 	if opts.MaxSpurPathM <= 0 {
-		opts.MaxSpurPathM = 600.0
+		opts.MaxSpurPathM = 1200.0
 	}
 	if opts.MinSpurApexM <= 0 {
-		opts.MinSpurApexM = 15.0
+		opts.MinSpurApexM = 35.0
 	}
 	if opts.SpurCloseRadius <= 0 {
 		opts.SpurCloseRadius = 25.0
@@ -276,7 +276,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 			continue
 		}
 		d := gpx.Dist(pts[i-1], pts[i])
-		if d > 1000 {
+		if d > 2500 {
 			issues = append(issues, Issue{
 				Code:       "W002",
 				Severity:   SeverityWarning,

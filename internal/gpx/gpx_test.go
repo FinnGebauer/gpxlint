@@ -89,3 +89,27 @@ func TestSimplifyToMaxPoints(t *testing.T) {
 		t.Fatalf("over-simplified to %d points", len(simplified))
 	}
 }
+
+func TestSimplifyPreservesElevationCrestOnStraightRoad(t *testing.T) {
+	// Completely straight road with a 40m hill crest in the middle
+	pts := []Point{
+		{Lat: 55.700, Lon: 12.400, Ele: f64(10)},
+		{Lat: 55.705, Lon: 12.400, Ele: f64(30)},
+		{Lat: 55.710, Lon: 12.400, Ele: f64(50)}, // summit!
+		{Lat: 55.715, Lon: 12.400, Ele: f64(30)},
+		{Lat: 55.720, Lon: 12.400, Ele: f64(10)},
+	}
+	out := SimplifyRDP(pts, 5.0)
+	if len(out) < 3 {
+		t.Fatalf("expected 3D RDP to keep summit on straight road, got %d points", len(out))
+	}
+	foundSummit := false
+	for _, p := range out {
+		if p.Ele != nil && *p.Ele == 50 {
+			foundSummit = true
+		}
+	}
+	if !foundSummit {
+		t.Fatalf("summit point (50m) was dropped during simplification")
+	}
+}

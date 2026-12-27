@@ -34,7 +34,7 @@ cat messy.gpx | gpxlint fix - > clean.gpx
 | Code | Name | Severity | Fixable | What it catches |
 |---|---|---|---|---|
 | `E001` | `invalid-geometry` | error | — | Empty files, out-of-bounds lat/lon, or Null Island `(0, 0)` |
-| `W001` | `out-and-back-spur` | warning | yes | Accidental short out-and-back spurs / micro U-turns (`15m–300m`) |
+| `W001` | `out-and-back-spur` | warning | yes | Accidental short out-and-back spurs / micro U-turns (`35m–600m`) |
 | `W002` | `gps-teleport` | warning | yes | Single-point GPS teleport spikes & huge disconnected gaps |
 | `W003` | `elevation-anomaly` | warning | yes | Sudden elevation cliffs/glitches & missing `<ele>` tags |
 | `W004` | `duplicate-or-clock` | warning | yes | Consecutive duplicate points (`< 0.1m`) & backwards timestamps |

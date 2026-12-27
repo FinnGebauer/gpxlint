@@ -110,11 +110,12 @@ func readInput(path string) (*gpx.Document, string, error) {
 func runCheck(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	target := fs.String("target", "generic", "Target device/platform preset: generic, komoot, garmin, suunto")
+	minSpur := fs.Float64("min-spur", 35, "Minimum out-and-back spur length in meters")
 	jsonOut := fs.Bool("json", false, "Output report as JSON")
 	strict := fs.Bool("strict", false, "Exit with code 1 on info-level findings too")
 	quiet := fs.Bool("quiet", false, "Suppress human-readable output (exit code only)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: gpxlint check <file|-> [--target generic|komoot|garmin|suunto] [--json] [--strict] [--quiet]")
+		fmt.Fprintln(os.Stderr, "Usage: gpxlint check <file|-> [--target generic|komoot|garmin|suunto] [--min-spur 35] [--json] [--strict] [--quiet]")
 		fs.PrintDefaults()
 	}
 
@@ -138,6 +139,9 @@ func runCheck(args []string) int {
 
 	opts := lint.DefaultOptions()
 	opts.Target = *target
+	if *minSpur > 0 {
+		opts.MinSpurApexM = *minSpur
+	}
 	report, err := lint.Check(doc, name, opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
@@ -222,7 +226,8 @@ func runFix(args []string) int {
 	inPlace := fs.Bool("in-place", false, "Overwrite input file in place")
 	target := fs.String("target", "generic", "Target preset: generic, komoot, garmin, suunto")
 	maxPts := fs.Int("max-points", 0, "Override max point budget for simplification")
-	simplify := fs.Float64("simplify", 0, "Explicit Ramer-Douglas-Peucker epsilon in meters")
+	simplify := fs.Float64("simplify", 0, "Explicit elevation-aware RDP epsilon in meters")
+	minSpur := fs.Float64("min-spur", 35, "Minimum out-and-back spur length in meters")
 	stripExt := fs.Bool("strip-extensions", false, "Strip <extensions> (HR/cadence/power) and per-point <time>")
 	trimPrivacy := fs.Float64("trim-privacy", 0, "Trim N meters from start and end of tracks/routes")
 	keepSpurs := fs.Bool("keep-spurs", false, "Do not remove out-and-back spurs")
@@ -269,6 +274,7 @@ func runFix(args []string) int {
 		KeepEleSpikes:   *keepEle,
 		StripExtensions: *stripExt,
 		TrimPrivacyM:    *trimPrivacy,
+		MinSpurApexM:    *minSpur,
 	}
 
 	fixed, sum, err := fix.Apply(doc, opts)
@@ -432,6 +438,7 @@ func reorderFlags(args []string) []string {
 		"-max-points": true, "--max-points": true,
 		"-simplify": true, "--simplify": true,
 		"-trim-privacy": true, "--trim-privacy": true,
+		"-min-spur": true, "--min-spur": true,
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]

@@ -63,13 +63,18 @@ func PointToSegmentDistMeters(p, a, b Point) float64 {
 }
 
 func pointToSegmentDistXY(p, a, b XY) float64 {
+	d, _ := pointToSegmentDistAndT(p, a, b)
+	return d
+}
+
+func pointToSegmentDistAndT(p, a, b XY) (dist, t float64) {
 	dx := b.X - a.X
 	dy := b.Y - a.Y
 	lenSq := dx*dx + dy*dy
 	if lenSq == 0 {
-		return math.Hypot(p.X-a.X, p.Y-a.Y)
+		return math.Hypot(p.X-a.X, p.Y-a.Y), 0
 	}
-	t := ((p.X-a.X)*dx + (p.Y-a.Y)*dy) / lenSq
+	t = ((p.X-a.X)*dx + (p.Y-a.Y)*dy) / lenSq
 	if t < 0 {
 		t = 0
 	} else if t > 1 {
@@ -77,7 +82,7 @@ func pointToSegmentDistXY(p, a, b XY) float64 {
 	}
 	projX := a.X + t*dx
 	projY := a.Y + t*dy
-	return math.Hypot(p.X-projX, p.Y-projY)
+	return math.Hypot(p.X-projX, p.Y-projY), t
 }
 
 // SegmentsIntersect checks whether segments (a1, a2) and (b1, b2) strictly cross.
@@ -111,7 +116,9 @@ func cross(a, b, c XY) float64 {
 	return (b.X-a.X)*(c.Y-a.Y) - (b.Y-a.Y)*(c.X-a.X)
 }
 
-// SimplifyRDP simplifies a slice of Points using Ramer-Douglas-Peucker with epsilon in meters.
+// SimplifyRDP simplifies a slice of Points using elevation-aware 3D Ramer-Douglas-Peucker.
+// epsilonMeters controls horizontal tolerance; vertical deviations are weighted by eleWeight
+// so hill crests and valleys on straight roads are preserved.
 func SimplifyRDP(pts []Point, epsilonMeters float64) []Point {
 	n := len(pts)
 	if n <= 2 || epsilonMeters <= 0 {
@@ -130,6 +137,9 @@ func SimplifyRDP(pts []Point, epsilonMeters float64) []Point {
 		xy[i] = Project(p, refLat, refLon)
 	}
 
+	// Weight vertical error so e.g. a 2.5m elevation crest is preserved at epsilon=5m
+	const eleWeight = 2.0
+
 	keep := make([]bool, n)
 	keep[0] = true
 	keep[n-1] = true
@@ -139,10 +149,24 @@ func SimplifyRDP(pts []Point, epsilonMeters float64) []Point {
 		if end <= start+1 {
 			return
 		}
+		hasEndEle := pts[start].Ele != nil && pts[end].Ele != nil
+		var startEle, endEle float64
+		if hasEndEle {
+			startEle = *pts[start].Ele
+			endEle = *pts[end].Ele
+		}
+
 		maxDist := -1.0
 		maxIdx := start
 		for i := start + 1; i < end; i++ {
-			d := pointToSegmentDistXY(xy[i], xy[start], xy[end])
+			d, t := pointToSegmentDistAndT(xy[i], xy[start], xy[end])
+			if hasEndEle && pts[i].Ele != nil {
+				interpEle := startEle + t*(endEle-startEle)
+				vErr := math.Abs(*pts[i].Ele-interpEle) * eleWeight
+				if vErr > d {
+					d = vErr
+				}
+			}
 			if d > maxDist {
 				maxDist = d
 				maxIdx = i
