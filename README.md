@@ -93,9 +93,29 @@ gpxlint check route.gpx --osm --html report.html
 ```
 
 The generated single-file HTML inspector includes:
-* **Surface-colored route** (paved, firm gravel, rough, unknown, off-network) across **CyclOSM**, **OpenStreetMap**, **OpenTopoMap**, and **Esri Satellite** layers
+* **Surface-colored route** (paved, firm gravel, rough, ferry, unknown, off-network) across **CyclOSM**, **OpenStreetMap**, **OpenTopoMap**, and **Esri Satellite** layers
 * **Numbered clickable issue pins** synced with a filterable sidebar (`All`, `Warnings`, `OSM`, `Geometry`) and direct OpenStreetMap / Google Maps / OSM iD editor links
 * **Interactive elevation profile** — hover to scrub a live marker along the map, click to zoom directly to any climb or warning
+
+## Batch Checking, Rule Filtering & Route Operations
+
+```bash
+# Audit an entire folder (with per-file + aggregate summary, or --json array)
+gpxlint check routes/*.gpx --target komoot --ignore W007,W010
+
+# Total stats across multiple GPX files
+gpxlint stats routes/*.gpx
+
+# Merge multi-day GPX files into one continuous track
+gpxlint merge day1.gpx day2.gpx --single-segment --name "Sweden Trip" -o trip.gpx
+
+# Split a long bikepacking route into daily stages (by km or equal parts)
+gpxlint split trip.gpx --every 100 -o day
+gpxlint split trip.gpx --parts 2 -o half
+
+# Reverse a route cleanly (automatically strips timestamps)
+gpxlint reverse route.gpx -o reversed.gpx
+```
 
 ## Install
 
@@ -127,8 +147,8 @@ brew install finngebauer/tap/gpxlint
 ## Roadmap
 
 * **v0.1**: 100% offline geometry linter + auto-fixer (`check`, `fix`, `stats`, `rules`, `--json`, device presets, stdin/stdout piping).
-* **v0.2** (current): Opt-in `--osm` surface & access audit (`road`, `gravel`, `mtb`, `run` profiles, surface breakdown, Overpass corridor queries with local caching).
-* **v0.3**: Multi-file globbing & GPX track merge/split helpers.
+* **v0.2**: Opt-in `--osm` surface & access audit (`road`, `gravel`, `mtb`, `run` profiles, ferry support, Overpass corridor queries with local caching), `--links`, and single-file interactive HTML map inspector (`gpxlint view`).
+* **v0.3** (current): `--ignore` rule filtering, multi-file/glob `check` & `stats`, and route helpers (`merge`, `split`, `reverse`).
 
 ## License
 

@@ -134,3 +134,49 @@ func TestFixDoesNotNibbleLongOutAndBackOrWaypointDetour(t *testing.T) {
 		t.Fatalf("points changed unexpectedly: %d -> %d", doc.TotalPoints(), cleaned.TotalPoints())
 	}
 }
+
+func TestFixRepairsSentinelAndMultiPointElevationCliff(t *testing.T) {
+	degLat := 30.0 / 111195.0
+	pts := make([]gpx.Point, 20)
+	for i := range pts {
+		pts[i] = gpx.Point{Lat: 48.0 + float64(i)*degLat, Lon: -4.0, Ele: ele(20.0)}
+	}
+	// 3-point NoData sentinel (9999m)
+	pts[4].Ele = ele(9999)
+	pts[5].Ele = ele(9999)
+	pts[6].Ele = ele(9999)
+	// 3-point vertical plateau cliff (+1500m)
+	pts[12].Ele = ele(1520)
+	pts[13].Ele = ele(1520)
+	pts[14].Ele = ele(1520)
+
+	doc := &gpx.Document{Tracks: []gpx.Track{{Segments: []gpx.Segment{{Points: pts}}}}}
+	before, err := lint.Check(doc, "cliff.gpx", lint.DefaultOptions())
+	if err != nil {
+		t.Fatalf("lint before: %v", err)
+	}
+	w003 := 0
+	for _, iss := range before.Issues {
+		if iss.Code == "W003" {
+			w003++
+		}
+	}
+	if w003 < 2 {
+		t.Fatalf("expected >= 2 W003 findings (sentinel + plateau), got %d: %+v", w003, before.Issues)
+	}
+
+	cleaned, sum, err := Apply(doc, DefaultOptions())
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if sum.EleSpikesFixed < 6 {
+		t.Errorf("expected >= 6 elevation points fixed, got %d", sum.EleSpikesFixed)
+	}
+	after, err := lint.Check(cleaned, "clean.gpx", lint.DefaultOptions())
+	if err != nil {
+		t.Fatalf("lint after: %v", err)
+	}
+	if len(after.Issues) != 0 {
+		t.Fatalf("expected 0 issues after cliff repair, got %+v", after.Issues)
+	}
+}

@@ -261,7 +261,57 @@ func repairElevation(pts []gpx.Point) (missingFilled, spikesFixed int) {
 		return 0, 0
 	}
 
-	// Count valid elevations
+	// Step 0: Clear physically impossible sentinel elevations (< -500m or > 9000m, e.g. 9999m)
+	// and multi-point vertical cliff plateaus so Step A interpolates them cleanly.
+	hadMissing := make([]bool, n)
+	for i := range pts {
+		if pts[i].Ele == nil {
+			hadMissing[i] = true
+		} else if math.IsNaN(*pts[i].Ele) || *pts[i].Ele < -500.0 || *pts[i].Ele > 9000.0 {
+			pts[i].Ele = nil
+			spikesFixed++
+		}
+	}
+	for i := 0; i < n-2; i++ {
+		if pts[i].Ele == nil || pts[i+1].Ele == nil {
+			continue
+		}
+		eBase := *pts[i].Ele
+		eNext := *pts[i+1].Ele
+		dStep := math.Max(gpx.Dist(pts[i], pts[i+1]), 1.0)
+		jump := eNext - eBase
+		if math.Abs(jump) < 40.0 || math.Abs(jump)/dStep < 1.2 {
+			continue
+		}
+		maxLook := i + 26
+		if maxLook >= n {
+			maxLook = n - 1
+		}
+		peakDelta := jump
+		for k := i + 2; k <= maxLook; k++ {
+			if pts[k].Ele == nil {
+				continue
+			}
+			ek := *pts[k].Ele
+			if math.Abs(ek-eBase) < 0.35*math.Abs(peakDelta) && math.Abs(ek-eBase) < 40.0 {
+				if k > i+2 {
+					for m := i + 1; m < k; m++ {
+						if pts[m].Ele != nil {
+							pts[m].Ele = nil
+							spikesFixed++
+						}
+					}
+					i = k - 1
+				}
+				break
+			}
+			if math.Abs(ek-eBase) > math.Abs(peakDelta) {
+				peakDelta = ek - eBase
+			}
+		}
+	}
+
+	// Count valid elevations remaining
 	validCount := 0
 	for _, p := range pts {
 		if p.Ele != nil {
@@ -269,10 +319,10 @@ func repairElevation(pts []gpx.Point) (missingFilled, spikesFixed int) {
 		}
 	}
 	if validCount == 0 {
-		return 0, 0
+		return 0, spikesFixed
 	}
 
-	// Step A: Fill missing <ele> values by linear interpolation (or nearest neighbor at edges)
+	// Step A: Fill missing (and cleared corrupt) <ele> values by linear interpolation
 	if validCount < n {
 		cum := gpx.CumulativeDistances(pts)
 		for i := 0; i < n; i++ {
@@ -308,7 +358,9 @@ func repairElevation(pts []gpx.Point) (missingFilled, spikesFixed int) {
 			}
 			v := math.Round(val*10) / 10
 			pts[i].Ele = &v
-			missingFilled++
+			if hadMissing[i] {
+				missingFilled++
+			}
 		}
 	}
 

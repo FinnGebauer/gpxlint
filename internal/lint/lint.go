@@ -13,11 +13,27 @@ import (
 // Options configures a lint run.
 type Options struct {
 	Target          string
-	MaxSpurPathM    float64     // Max total out-and-back path length considered a spur (default 1200m => 600m out)
-	MinSpurApexM    float64     // Min apex distance from anchor to distinguish from GPS jitter (default 35m)
-	SpurCloseRadius float64     // Max distance between entry and exit point of spur (default 25m)
-	Waypoints       []gpx.Point // Waypoints that protect intentional out-and-back detours from W001
+	MaxSpurPathM    float64         // Max total out-and-back path length considered a spur (default 1200m => 600m out)
+	MinSpurApexM    float64         // Min apex distance from anchor to distinguish from GPS jitter (default 35m)
+	SpurCloseRadius float64         // Max distance between entry and exit point of spur (default 25m)
+	Waypoints       []gpx.Point     // Waypoints that protect intentional out-and-back detours from W001
+	Ignore          map[string]bool // Rule codes to suppress (uppercase, e.g. "W007", "W010")
 	OSMAudit        *osm.AuditResult
+}
+
+// ParseIgnoreList parses a comma-separated list of rule codes (e.g. "w007,W010") into a lookup map.
+func ParseIgnoreList(csv string) map[string]bool {
+	out := make(map[string]bool)
+	for _, part := range strings.Split(csv, ",") {
+		code := strings.ToUpper(strings.TrimSpace(part))
+		if code != "" {
+			out[code] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // DefaultOptions returns sensible default lint options.
@@ -161,6 +177,17 @@ func Check(doc *gpx.Document, filename string, opts Options) (*Report, error) {
 				EndIndex:   f.EndIndex,
 			})
 		}
+	}
+
+	// Filter ignored rules if requested
+	if len(opts.Ignore) > 0 {
+		filtered := make([]Issue, 0, len(report.Issues))
+		for _, iss := range report.Issues {
+			if !opts.Ignore[strings.ToUpper(iss.Code)] {
+				filtered = append(filtered, iss)
+			}
+		}
+		report.Issues = filtered
 	}
 
 	// Sort issues: spatial issues in order of distance_km, then file-level issues at the bottom
@@ -355,11 +382,15 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, distOffsetM float
 		}
 	}
 
-	// W003: Elevation anomalies & missing <ele>
+	// W003: Elevation anomalies, impossible sentinels (< -500m or > 9000m), multi-point cliffs & missing <ele>
 	missingEle := 0
-	for _, p := range pts {
+	badEle := make([]bool, n)
+	for i, p := range pts {
 		if p.Ele == nil {
 			missingEle++
+			badEle[i] = true
+		} else if math.IsNaN(*p.Ele) || *p.Ele < -500.0 || *p.Ele > 9000.0 {
+			badEle[i] = true
 		}
 	}
 	if missingEle == n {
@@ -383,8 +414,90 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, distOffsetM float
 			PointIndex: -1,
 		})
 	}
+	// Report consecutive runs of impossible/sentinel elevations (e.g. 9999m, -9999m)
+	for i := 0; i < n; i++ {
+		if pts[i].Ele == nil || (!math.IsNaN(*pts[i].Ele) && *pts[i].Ele >= -500.0 && *pts[i].Ele <= 9000.0) {
+			continue
+		}
+		j := i
+		worst := *pts[i].Ele
+		for j+1 < n && pts[j+1].Ele != nil && (math.IsNaN(*pts[j+1].Ele) || *pts[j+1].Ele < -500.0 || *pts[j+1].Ele > 9000.0) {
+			j++
+			if math.Abs(*pts[j].Ele) > math.Abs(worst) {
+				worst = *pts[j].Ele
+			}
+		}
+		lat, lon := coordPtr(pts[i])
+		issues = append(issues, Issue{
+			Code:       "W003",
+			Severity:   SeverityWarning,
+			Message:    fmt.Sprintf("Corrupt elevation (%.0fm on %d point(s)) — DEM/GPS NoData glitch", worst, j-i+1),
+			DistanceKm: absKm(cum[i]),
+			Lat:        lat,
+			Lon:        lon,
+			Fixable:    true,
+			TrackIndex: trackIdx,
+			SegIndex:   segIdx,
+			PointIndex: i,
+			EndIndex:   j,
+		})
+		i = j
+	}
+	// Detect multi-point vertical elevation cliff plateaus (2..25 pts jumping >40m at >120% grade and returning)
+	for i := 0; i < n-2; i++ {
+		if badEle[i] || badEle[i+1] {
+			continue
+		}
+		eBase := *pts[i].Ele
+		eNext := *pts[i+1].Ele
+		dStep := math.Max(gpx.Dist(pts[i], pts[i+1]), 1.0)
+		jump := eNext - eBase
+		if math.Abs(jump) < 40.0 || math.Abs(jump)/dStep < 1.2 {
+			continue
+		}
+		// Look ahead up to 25 points for return to baseline
+		returnIdx := -1
+		peakDelta := jump
+		maxLook := i + 26
+		if maxLook >= n {
+			maxLook = n - 1
+		}
+		for k := i + 2; k <= maxLook; k++ {
+			if badEle[k] {
+				continue
+			}
+			ek := *pts[k].Ele
+			if math.Abs(ek-eBase) < 0.35*math.Abs(peakDelta) && math.Abs(ek-eBase) < 40.0 {
+				returnIdx = k
+				break
+			}
+			if math.Abs(ek-eBase) > math.Abs(peakDelta) {
+				peakDelta = ek - eBase
+			}
+		}
+		if returnIdx > i+2 { // multi-point plateau (single-point handled below)
+			for m := i + 1; m < returnIdx; m++ {
+				badEle[m] = true
+			}
+			lat, lon := coordPtr(pts[i+1])
+			issues = append(issues, Issue{
+				Code:       "W003",
+				Severity:   SeverityWarning,
+				Message:    fmt.Sprintf("Elevation cliff glitch (%+.0fm plateau over %d pts) — GPS/DEM glitch", peakDelta, returnIdx-i-1),
+				DistanceKm: absKm(cum[i+1]),
+				Lat:        lat,
+				Lon:        lon,
+				Fixable:    true,
+				TrackIndex: trackIdx,
+				SegIndex:   segIdx,
+				PointIndex: i + 1,
+				EndIndex:   returnIdx - 1,
+			})
+			i = returnIdx - 1
+		}
+	}
 	for i := 1; i < n-1; i++ {
-		if pts[i].Ele == nil || pts[i-1].Ele == nil || pts[i+1].Ele == nil {
+		if badEle[i] || badEle[i-1] || badEle[i+1] {
 			continue
 		}
 		ePrev, eCur, eNext := *pts[i-1].Ele, *pts[i].Ele, *pts[i+1].Ele

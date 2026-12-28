@@ -107,4 +107,61 @@ func TestCheckWithMockOSM(t *testing.T) {
 	if data, err := os.ReadFile(viewPath); err != nil || len(data) < 1000 {
 		t.Errorf("expected non-empty view HTML at %s, err=%v len=%d", viewPath, err, len(data))
 	}
+
+	// --ignore W009 suppresses the rough surface warning -> exit 0
+	code = run([]string{"check", tmpGPX, "--osm", "--profile", "gravel", "--osm-endpoint", mockEndpoint, "--no-cache", "--ignore", "W009", "--quiet"})
+	if code != 0 {
+		t.Errorf("expected exit code 0 with --ignore W009, got %d", code)
+	}
+}
+
+func TestMultiFileAndOpsCommands(t *testing.T) {
+	dir := t.TempDir()
+	gpx1 := `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1"><trk><name>Leg 1</name><trkseg>
+  <trkpt lat="55.7000" lon="12.4000"><ele>10</ele></trkpt>
+  <trkpt lat="55.7100" lon="12.4000"><ele>15</ele></trkpt>
+</trkseg></trk></gpx>`
+	gpx2 := `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1"><trk><name>Leg 2</name><trkseg>
+  <trkpt lat="55.7100" lon="12.4000"><ele>15</ele></trkpt>
+  <trkpt lat="55.7200" lon="12.4000"><ele>20</ele></trkpt>
+</trkseg></trk></gpx>`
+
+	f1 := filepath.Join(dir, "leg1.gpx")
+	f2 := filepath.Join(dir, "leg2.gpx")
+	_ = os.WriteFile(f1, []byte(gpx1), 0o644)
+	_ = os.WriteFile(f2, []byte(gpx2), 0o644)
+
+	// Multi-file check via glob
+	if code := run([]string{"check", filepath.Join(dir, "leg*.gpx"), "--quiet"}); code != 0 {
+		t.Errorf("multi-file clean check expected 0, got %d", code)
+	}
+	// Multi-file stats
+	if code := run([]string{"stats", f1, f2, "--json"}); code != 0 {
+		t.Errorf("multi-file stats expected 0, got %d", code)
+	}
+
+	// Merge -> Split -> Reverse round-trip
+	merged := filepath.Join(dir, "merged.gpx")
+	if code := run([]string{"merge", f1, f2, "--single-segment", "-o", merged, "--quiet"}); code != 0 {
+		t.Fatalf("merge expected 0, got %d", code)
+	}
+	splitPrefix := filepath.Join(dir, "day")
+	if code := run([]string{"split", merged, "--parts", "2", "-o", splitPrefix, "--quiet"}); code != 0 {
+		t.Fatalf("split expected 0, got %d", code)
+	}
+	if _, err := os.Stat(splitPrefix + "-part1.gpx"); err != nil {
+		t.Fatalf("expected split part1 file: %v", err)
+	}
+	if _, err := os.Stat(splitPrefix + "-part2.gpx"); err != nil {
+		t.Fatalf("expected split part2 file: %v", err)
+	}
+	revPath := filepath.Join(dir, "rev.gpx")
+	if code := run([]string{"reverse", merged, "-o", revPath, "--quiet"}); code != 0 {
+		t.Fatalf("reverse expected 0, got %d", code)
+	}
+	if code := run([]string{"check", revPath, "--quiet"}); code != 0 {
+		t.Errorf("check on reversed route expected 0, got %d", code)
+	}
 }
