@@ -225,7 +225,7 @@ func (d *Document) Marshal() ([]byte, error) {
 		out.Version = "1.1"
 	}
 	if out.Creator == "" {
-		out.Creator = "gpxo"
+		out.Creator = "gpxlint"
 	}
 	if out.Xmlns == "" {
 		out.Xmlns = gpx11Namespace

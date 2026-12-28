@@ -1,3 +1,3 @@
-module github.com/finngebauer/gpxo
+module github.com/finngebauer/gpxlint
 
 go 1.22

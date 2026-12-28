@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
-	"github.com/finngebauer/gpxo/internal/fix"
-	"github.com/finngebauer/gpxo/internal/gpx"
-	"github.com/finngebauer/gpxo/internal/lint"
-	"github.com/finngebauer/gpxo/internal/osm"
+	"github.com/finngebauer/gpxlint/internal/fix"
+	"github.com/finngebauer/gpxlint/internal/gpx"
+	"github.com/finngebauer/gpxlint/internal/lint"
+	"github.com/finngebauer/gpxlint/internal/osm"
+	"github.com/finngebauer/gpxlint/internal/view"
 )
 
 var version = "0.2.0-dev"
@@ -61,45 +65,49 @@ func run(args []string) int {
 		return runCheck(args[1:])
 	case "fix", "clean":
 		return runFix(args[1:])
+	case "view", "map", "inspect":
+		return runView(args[1:])
 	case "stats", "info":
 		return runStats(args[1:])
 	case "rules":
 		return runRules(args[1:])
 	case "version", "-v", "--version":
-		fmt.Printf("gpxo %s\n", version)
+		fmt.Printf("gpxlint %s\n", version)
 		return 0
 	case "help", "-h", "--help":
 		printUsage()
 		return 0
 	default:
-		// Convenience: allow `gpxo route.gpx` as shorthand for `gpxo check route.gpx`
+		// Convenience: allow `gpxlint route.gpx` as shorthand for `gpxlint check route.gpx`
 		if strings.HasSuffix(strings.ToLower(args[0]), ".gpx") || args[0] == "-" {
 			return runCheck(args)
 		}
-		fmt.Fprintf(os.Stderr, "gpxo: unknown command %q\n\n", args[0])
+		fmt.Fprintf(os.Stderr, "gpxlint: unknown command %q\n\n", args[0])
 		printUsage()
 		return 2
 	}
 }
 
 func printUsage() {
-	fmt.Print(`gpxo — your GPX executive officer: a fast, zero-dependency linter, OSM auditor, and fixer for GPX routes
+	fmt.Print(`gpxlint — a fast, zero-dependency semantic linter, OSM auditor, and fixer for GPX routes
 
 Usage:
-  gpxo check <file|-> [flags]    Audit a GPX route for geometry, elevation, device & OSM issues
-  gpxo fix   <file|-> [flags]    Auto-fix spurs, spikes, duplicates & simplify tracks
-  gpxo stats <file|-> [flags]    Print distance, smoothed elevation, point & surface summary
-  gpxo rules [--json]            List all built-in lint rules
-  gpxo version                   Print version
+  gpxlint check <file|-> [flags]    Audit a GPX route for geometry, elevation, device & OSM issues
+  gpxlint fix   <file|-> [flags]    Auto-fix spurs, spikes, duplicates & simplify tracks
+  gpxlint view  <file|-> [flags]    Generate an interactive HTML map & issue inspector
+  gpxlint stats <file|-> [flags]    Print distance, smoothed elevation, point & surface summary
+  gpxlint rules [--json]            List all built-in lint rules
+  gpxlint version                   Print version
 
 Examples:
-  gpxo check route.gpx
-  gpxo check route.gpx --target komoot
-  gpxo check route.gpx --osm --profile gravel
-  gpxo stats route.gpx --osm
-  gpxo fix route.gpx --target komoot -o clean.gpx
-  gpxo fix route.gpx --strip-extensions --trim-privacy 300 -o share.gpx
-  cat route.gpx | gpxo fix - > clean.gpx
+  gpxlint check route.gpx
+  gpxlint check route.gpx --target komoot
+  gpxlint check route.gpx --osm --profile gravel --links
+  gpxlint view  route.gpx --osm --open
+  gpxlint stats route.gpx --osm
+  gpxlint fix route.gpx --target komoot -o clean.gpx
+  gpxlint fix route.gpx --strip-extensions --trim-privacy 300 -o share.gpx
+  cat route.gpx | gpxlint fix - > clean.gpx
 `)
 }
 
@@ -118,13 +126,15 @@ func runCheck(args []string) int {
 	minSpur := fs.Float64("min-spur", 35, "Minimum out-and-back spur length in meters")
 	useOSM := fs.Bool("osm", false, "Audit route surfaces & access against OpenStreetMap (Overpass API)")
 	profileStr := fs.String("profile", "", "Activity profile for --osm: road, gravel (default), mtb, run")
-	osmEndpoint := fs.String("osm-endpoint", "", "Custom Overpass API interpreter URL (overrides GPXO_OVERPASS_URL)")
+	osmEndpoint := fs.String("osm-endpoint", "", "Custom Overpass API interpreter URL (overrides GPXLINT_OVERPASS_URL)")
 	noCache := fs.Bool("no-cache", false, "Bypass local Overpass disk cache")
+	links := fs.Bool("links", false, "Print clickable OpenStreetMap URLs for each spatial issue")
+	htmlOut := fs.String("html", "", "Write interactive HTML map & issue report to file")
 	jsonOut := fs.Bool("json", false, "Output report as JSON")
 	strict := fs.Bool("strict", false, "Exit with code 1 on info-level findings too")
 	quiet := fs.Bool("quiet", false, "Suppress human-readable output (exit code only)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: gpxo check <file|-> [--target generic|komoot|garmin|suunto] [--osm] [--profile road|gravel|mtb|run] [--min-spur 35] [--json] [--strict] [--quiet]")
+		fmt.Fprintln(os.Stderr, "Usage: gpxlint check <file|-> [--target generic|komoot|garmin|suunto] [--osm] [--profile road|gravel|mtb|run] [--links] [--html report.html] [--min-spur 35] [--json] [--strict] [--quiet]")
 		fs.PrintDefaults()
 	}
 
@@ -147,14 +157,14 @@ func runCheck(args []string) int {
 		var err error
 		profile, err = osm.ParseProfile(*profileStr)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gpxo: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
 			return 2
 		}
 	}
 
 	doc, name, err := readInput(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gpxo: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
 		return 2
 	}
 
@@ -170,7 +180,7 @@ func runCheck(args []string) int {
 		netData, err := client.FetchForDocument(ctx, doc)
 		cancel()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gpxo: OSM audit failed: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gpxlint: OSM audit failed: %v\n", err)
 			return 2
 		}
 		opts.OSMAudit = osm.Audit(doc, netData, profile)
@@ -178,8 +188,19 @@ func runCheck(args []string) int {
 
 	report, err := lint.Check(doc, name, opts)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gpxo: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
 		return 2
+	}
+
+	if *htmlOut != "" {
+		if err := view.WriteHTMLFile(*htmlOut, doc, report); err != nil {
+			fmt.Fprintf(os.Stderr, "gpxlint: writing HTML report: %v\n", err)
+			return 2
+		}
+		if !*quiet && !*jsonOut {
+			fmt.Fprintf(os.Stderr, "%s Wrote interactive map report → %s\n",
+				paint(useColor(os.Stderr), ansiGreen, "✓"), *htmlOut)
+		}
 	}
 
 	if *jsonOut {
@@ -187,7 +208,7 @@ func runCheck(args []string) int {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(report)
 	} else if !*quiet {
-		printReport(os.Stdout, report, useColor(os.Stdout))
+		printReport(os.Stdout, report, useColor(os.Stdout), *links)
 	}
 
 	if report.HasProblems(*strict) {
@@ -196,7 +217,129 @@ func runCheck(args []string) int {
 	return 0
 }
 
-func printReport(w io.Writer, r *lint.Report, color bool) {
+func runView(args []string) int {
+	fs := flag.NewFlagSet("view", flag.ContinueOnError)
+	outPath := fs.String("o", "", "Output HTML file path (default: <name>-report.html, or '-' for stdout)")
+	openBrowser := fs.Bool("open", false, "Open the generated HTML report in your default browser")
+	target := fs.String("target", "generic", "Target device/platform preset: generic, komoot, garmin, suunto")
+	minSpur := fs.Float64("min-spur", 35, "Minimum out-and-back spur length in meters")
+	useOSM := fs.Bool("osm", false, "Audit route surfaces & access against OpenStreetMap (Overpass API)")
+	profileStr := fs.String("profile", "", "Activity profile for --osm: road, gravel (default), mtb, run")
+	osmEndpoint := fs.String("osm-endpoint", "", "Custom Overpass API interpreter URL (overrides GPXLINT_OVERPASS_URL)")
+	noCache := fs.Bool("no-cache", false, "Bypass local Overpass disk cache")
+	quiet := fs.Bool("quiet", false, "Suppress status output")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "Usage: gpxlint view <file|-> [-o report.html] [--open] [--osm] [--profile road|gravel|mtb|run] [--target generic|komoot|garmin|suunto]")
+		fs.PrintDefaults()
+	}
+
+	reordered := reorderFlags(args)
+	if err := fs.Parse(reordered); err != nil {
+		return 2
+	}
+	path := "-"
+	if fs.NArg() > 0 {
+		path = fs.Arg(0)
+	} else if isTTY(os.Stdin) {
+		fs.Usage()
+		return 2
+	}
+
+	enableOSM := *useOSM || strings.TrimSpace(*profileStr) != ""
+	var profile osm.Profile
+	if enableOSM {
+		var err error
+		profile, err = osm.ParseProfile(*profileStr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
+			return 2
+		}
+	}
+
+	doc, name, err := readInput(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
+		return 2
+	}
+
+	opts := lint.DefaultOptions()
+	opts.Target = *target
+	if *minSpur > 0 {
+		opts.MinSpurApexM = *minSpur
+	}
+	if enableOSM && doc.TotalPoints() >= 2 {
+		client := osm.NewClient(*osmEndpoint, *noCache)
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		netData, err := client.FetchForDocument(ctx, doc)
+		cancel()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gpxlint: OSM audit failed: %v\n", err)
+			return 2
+		}
+		opts.OSMAudit = osm.Audit(doc, netData, profile)
+	}
+
+	report, err := lint.Check(doc, name, opts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
+		return 2
+	}
+
+	dest := *outPath
+	if dest == "-" {
+		if err := view.RenderHTML(os.Stdout, doc, report); err != nil {
+			fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+	if dest == "" {
+		base := "gpxlint"
+		if path != "" && path != "-" {
+			b := filepath.Base(path)
+			ext := filepath.Ext(b)
+			base = strings.TrimSuffix(b, ext)
+		}
+		dest = base + "-report.html"
+	}
+
+	if err := view.WriteHTMLFile(dest, doc, report); err != nil {
+		fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
+		return 2
+	}
+
+	if !*quiet {
+		c := useColor(os.Stderr)
+		fmt.Fprintf(os.Stderr, "%s Wrote interactive route report (%d issue(s)) → %s\n",
+			paint(c, ansiGreen, "✓"), len(report.Issues), dest)
+	}
+
+	if *openBrowser {
+		absPath, err := filepath.Abs(dest)
+		if err != nil {
+			absPath = dest
+		}
+		if err := openInBrowser(absPath); err != nil {
+			fmt.Fprintf(os.Stderr, "gpxlint: could not open browser: %v\n", err)
+		}
+	}
+	return 0
+}
+
+func openInBrowser(target string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", target).Start()
+	case "linux":
+		return exec.Command("xdg-open", target).Start()
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start()
+	default:
+		return fmt.Errorf("unsupported OS %q", runtime.GOOS)
+	}
+}
+
+func printReport(w io.Writer, r *lint.Report, color, showLinks bool) {
 	eleStr := "no <ele>"
 	if r.Stats.HasElevation {
 		eleStr = fmt.Sprintf("↑ %.0fm · ↓ %.0fm", r.Stats.ElevGainMeters, r.Stats.ElevLossMeters)
@@ -254,6 +397,11 @@ func printReport(w io.Writer, r *lint.Report, color bool) {
 			iss.Message,
 			tag,
 		)
+		if showLinks && iss.Lat != nil && iss.Lon != nil {
+			url := fmt.Sprintf("https://www.openstreetmap.org/?mlat=%.5f&mlon=%.5f#map=16/%.5f/%.5f",
+				*iss.Lat, *iss.Lon, *iss.Lat, *iss.Lon)
+			fmt.Fprintf(w, "           %s\n", paint(color, ansiDim, url))
+		}
 	}
 
 	fmt.Fprintln(w)
@@ -263,7 +411,7 @@ func printReport(w io.Writer, r *lint.Report, color bool) {
 		if strings.ContainsAny(fileArg, " \t") {
 			fileArg = fmt.Sprintf("%q", fileArg)
 		}
-		summary += fmt.Sprintf(" (%d fixable). Run: gpxo fix %s", r.FixableCount, fileArg)
+		summary += fmt.Sprintf(" (%d fixable). Run: gpxlint fix %s", r.FixableCount, fileArg)
 		if r.Target != "generic" {
 			summary += fmt.Sprintf(" --target %s", r.Target)
 		}
@@ -313,7 +461,7 @@ func runFix(args []string) int {
 	jsonOut := fs.Bool("json", false, "Print fix summary as JSON to stderr")
 	quiet := fs.Bool("quiet", false, "Suppress summary output on stderr")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: gpxo fix <file|-> [-o clean.gpx | --in-place] [flags]")
+		fmt.Fprintln(os.Stderr, "Usage: gpxlint fix <file|-> [-o clean.gpx | --in-place] [flags]")
 		fs.PrintDefaults()
 	}
 
@@ -330,17 +478,17 @@ func runFix(args []string) int {
 	}
 
 	if *inPlace && path == "-" {
-		fmt.Fprintln(os.Stderr, "gpxo: --in-place cannot be used with stdin")
+		fmt.Fprintln(os.Stderr, "gpxlint: --in-place cannot be used with stdin")
 		return 2
 	}
 	if *inPlace && *outPath != "" {
-		fmt.Fprintln(os.Stderr, "gpxo: cannot combine -o and --in-place")
+		fmt.Fprintln(os.Stderr, "gpxlint: cannot combine -o and --in-place")
 		return 2
 	}
 
 	doc, _, err := readInput(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gpxo: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
 		return 2
 	}
 
@@ -357,7 +505,7 @@ func runFix(args []string) int {
 
 	fixed, sum, err := fix.Apply(doc, opts)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gpxo: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
 		return 2
 	}
 
@@ -368,12 +516,12 @@ func runFix(args []string) int {
 
 	if dest == "" || dest == "-" {
 		if err := fixed.Write(os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "gpxo: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
 			return 2
 		}
 	} else {
 		if err := fixed.WriteFile(dest); err != nil {
-			fmt.Fprintf(os.Stderr, "gpxo: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
 			return 2
 		}
 	}
@@ -446,13 +594,13 @@ func runStats(args []string) int {
 	if fs.NArg() > 0 {
 		path = fs.Arg(0)
 	} else if isTTY(os.Stdin) {
-		fmt.Fprintln(os.Stderr, "Usage: gpxo stats <file|-> [--osm] [--json]")
+		fmt.Fprintln(os.Stderr, "Usage: gpxlint stats <file|-> [--osm] [--json]")
 		return 2
 	}
 
 	doc, name, err := readInput(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gpxo: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gpxlint: %v\n", err)
 		return 2
 	}
 	stats := gpx.ComputeStats(doc)
@@ -464,7 +612,7 @@ func runStats(args []string) int {
 		netData, err := client.FetchForDocument(ctx, doc)
 		cancel()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gpxo: OSM surface lookup failed: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gpxlint: OSM surface lookup failed: %v\n", err)
 			return 2
 		}
 		audit := osm.Audit(doc, netData, osm.ProfileGravel)
@@ -539,7 +687,7 @@ func runRules(args []string) int {
 	return 0
 }
 
-// reorderFlags lets users place flags after positional arguments (e.g. `gpxo check route.gpx --target komoot`),
+// reorderFlags lets users place flags after positional arguments (e.g. `gpxlint check route.gpx --target komoot`),
 // which Go's standard flag package otherwise stops parsing at the first positional arg.
 func reorderFlags(args []string) []string {
 	var flags, positional []string
@@ -552,6 +700,7 @@ func reorderFlags(args []string) []string {
 		"-min-spur": true, "--min-spur": true,
 		"-profile": true, "--profile": true,
 		"-osm-endpoint": true, "--osm-endpoint": true,
+		"-html": true, "--html": true,
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]

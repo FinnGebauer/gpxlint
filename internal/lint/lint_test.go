@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/finngebauer/gpxo/internal/gpx"
-	"github.com/finngebauer/gpxo/internal/osm"
+	"github.com/finngebauer/gpxlint/internal/gpx"
+	"github.com/finngebauer/gpxlint/internal/osm"
 )
 
 func ele(v float64) *float64 { return &v }

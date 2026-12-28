@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/finngebauer/gpxo/internal/gpx"
-	"github.com/finngebauer/gpxo/internal/osm"
+	"github.com/finngebauer/gpxlint/internal/gpx"
+	"github.com/finngebauer/gpxlint/internal/osm"
 )
 
 // Options configures a lint run.
@@ -35,6 +35,8 @@ type Issue struct {
 	Severity   Severity `json:"severity"`
 	Message    string   `json:"message"`
 	DistanceKm *float64 `json:"distance_km,omitempty"`
+	Lat        *float64 `json:"lat,omitempty"`
+	Lon        *float64 `json:"lon,omitempty"`
 	Fixable    bool     `json:"fixable"`
 	TrackIndex int      `json:"track_index,omitempty"`
 	SegIndex   int      `json:"segment_index,omitempty"`
@@ -142,6 +144,8 @@ func Check(doc *gpx.Document, filename string, opts Options) (*Report, error) {
 				Severity:   sev,
 				Message:    f.Message,
 				DistanceKm: f.DistanceKm,
+				Lat:        f.Lat,
+				Lon:        f.Lon,
 				Fixable:    false,
 				TrackIndex: f.TrackIndex,
 				SegIndex:   f.SegIndex,
@@ -191,6 +195,15 @@ func kmPtr(meters float64) *float64 {
 	return &v
 }
 
+func coordPtr(p gpx.Point) (*float64, *float64) {
+	if math.IsNaN(p.Lat) || math.IsNaN(p.Lon) || p.Lat < -90 || p.Lat > 90 || p.Lon < -180 || p.Lon > 180 {
+		return nil, nil
+	}
+	lat := math.Round(p.Lat*1e5) / 1e5
+	lon := math.Round(p.Lon*1e5) / 1e5
+	return &lat, &lon
+}
+
 func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []Issue {
 	var issues []Issue
 	n := len(pts)
@@ -229,8 +242,10 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 	// W004: Duplicates and non-monotonic timestamps
 	dupCount := 0
 	var firstDupKm *float64
+	var firstDupLat, firstDupLon *float64
 	nonMonoCount := 0
 	var firstNonMonoKm *float64
+	var firstNonMonoLat, firstNonMonoLon *float64
 	var lastTimeOK bool
 	var lastTimeVal int64
 
@@ -238,6 +253,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 		if i > 0 && gpx.Dist(pts[i-1], pts[i]) < 0.1 {
 			if dupCount == 0 {
 				firstDupKm = kmPtr(cum[i])
+				firstDupLat, firstDupLon = coordPtr(pts[i])
 			}
 			dupCount++
 		}
@@ -246,6 +262,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 			if lastTimeOK && ns < lastTimeVal {
 				if nonMonoCount == 0 {
 					firstNonMonoKm = kmPtr(cum[i])
+					firstNonMonoLat, firstNonMonoLon = coordPtr(pts[i])
 				}
 				nonMonoCount++
 			}
@@ -259,6 +276,8 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 			Severity:   SeverityWarning,
 			Message:    fmt.Sprintf("%d duplicate consecutive point(s) (< 0.1m apart)", dupCount),
 			DistanceKm: firstDupKm,
+			Lat:        firstDupLat,
+			Lon:        firstDupLon,
 			Fixable:    true,
 			TrackIndex: trackIdx,
 			SegIndex:   segIdx,
@@ -271,6 +290,8 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 			Severity:   SeverityWarning,
 			Message:    fmt.Sprintf("%d non-monotonic timestamp(s) going backwards in time", nonMonoCount),
 			DistanceKm: firstNonMonoKm,
+			Lat:        firstNonMonoLat,
+			Lon:        firstNonMonoLon,
 			Fixable:    false,
 			TrackIndex: trackIdx,
 			SegIndex:   segIdx,
@@ -286,11 +307,14 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 		dBridge := gpx.Dist(pts[i-1], pts[i+1])
 		if dPrev > 150 && dNext > 150 && dBridge < 0.25*(dPrev+dNext) {
 			spikeSet[i] = true
+			lat, lon := coordPtr(pts[i])
 			issues = append(issues, Issue{
 				Code:       "W002",
 				Severity:   SeverityWarning,
 				Message:    fmt.Sprintf("GPS teleport spike (%.0fm jump and immediate return)", (dPrev+dNext)/2),
 				DistanceKm: kmPtr(cum[i]),
+				Lat:        lat,
+				Lon:        lon,
 				Fixable:    true,
 				TrackIndex: trackIdx,
 				SegIndex:   segIdx,
@@ -304,11 +328,14 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 		}
 		d := gpx.Dist(pts[i-1], pts[i])
 		if d > 2500 {
+			lat, lon := coordPtr(pts[i-1])
 			issues = append(issues, Issue{
 				Code:       "W002",
 				Severity:   SeverityWarning,
 				Message:    fmt.Sprintf("Large gap (%.2f km) between consecutive points — disconnected segment?", d/1000.0),
 				DistanceKm: kmPtr(cum[i-1]),
+				Lat:        lat,
+				Lon:        lon,
 				Fixable:    false,
 				TrackIndex: trackIdx,
 				SegIndex:   segIdx,
@@ -364,11 +391,14 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 		// Single-point spike (shoots up or down and immediately returns)
 		isSpike := math.Abs(delta) >= 15.0 && ((jumpPrev >= 15.0 && jumpNext >= 15.0) || (jumpPrev <= -15.0 && jumpNext <= -15.0))
 		if isSpike {
+			lat, lon := coordPtr(pts[i])
 			issues = append(issues, Issue{
 				Code:       "W003",
 				Severity:   SeverityWarning,
 				Message:    fmt.Sprintf("Elevation spike (%+.0fm over %.0fm) — GPS/DEM glitch", delta, math.Max(dPrev, 1)),
 				DistanceKm: kmPtr(cum[i]),
+				Lat:        lat,
+				Lon:        lon,
 				Fixable:    true,
 				TrackIndex: trackIdx,
 				SegIndex:   segIdx,
@@ -384,11 +414,14 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 		for idx := sp.Start; idx <= sp.End; idx++ {
 			inSpur[idx] = true
 		}
+		lat, lon := coordPtr(pts[sp.Start])
 		issues = append(issues, Issue{
 			Code:       "W001",
 			Severity:   SeverityWarning,
 			Message:    fmt.Sprintf("Out-and-back spur (%.0fm detour) — likely routing artifact", sp.ApexMeters),
 			DistanceKm: kmPtr(cum[sp.Start]),
+			Lat:        lat,
+			Lon:        lon,
 			Fixable:    true,
 			TrackIndex: trackIdx,
 			SegIndex:   segIdx,
@@ -419,11 +452,14 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 				if gpx.SegmentsIntersect(pts[a], pts[a+1], pts[b], pts[b+1]) {
 					curKm := cum[a] / 1000.0
 					if lastReportedKm < 0 || curKm-lastReportedKm > 0.1 {
+						lat, lon := coordPtr(pts[a])
 						issues = append(issues, Issue{
 							Code:       "W006",
 							Severity:   SeverityInfo,
 							Message:    fmt.Sprintf("Track self-intersection (crosses km %.1f)", cum[b]/1000.0),
 							DistanceKm: kmPtr(cum[a]),
+							Lat:        lat,
+							Lon:        lon,
 							Fixable:    false,
 							TrackIndex: trackIdx,
 							SegIndex:   segIdx,

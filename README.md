@@ -1,13 +1,13 @@
-# gpxo
+# gpxlint
 
-Your **GPX Executive Officer** — a fast, zero-dependency semantic linter, OpenStreetMap surface/access auditor, and auto-fixer for GPX routes. Like `shellcheck` or `ruff`, but for cycling, gravel, running, and hiking `.gpx` files.
+A fast, zero-dependency semantic linter, OpenStreetMap surface/access auditor, and auto-fixer for GPX routes — like `shellcheck` or `ruff`, but for cycling, gravel, running, and hiking `.gpx` files.
 
-`xmllint` tells you if your XML parses. **`gpxo`** inspects your route before launch, tells you if it's actually clean to ride or run, and fixes the annoying bits automatically.
+`xmllint` tells you if your XML parses. **`gpxlint`** tells you if your route is actually clean to ride or run, and fixes the annoying bits automatically.
 
 ## Example
 
 ```text
-$ gpxo check testdata/messy.gpx --target komoot
+$ gpxlint check testdata/messy.gpx --target komoot
 
 testdata/messy.gpx · 12.6 km · ↑ 142m · ↓ 138m · 1,105 pts [target: komoot]
 
@@ -18,15 +18,15 @@ testdata/messy.gpx · 12.6 km · ↑ 142m · ↓ 138m · 1,105 pts [target: komo
   file     [W005] 1,105 pts — dense for Komoot editable import (recommend <= 800 pts) (fixable)
   file     [W007] Contains fitness extensions (HR/cadence/power) & per-point timestamps — strip with --strip-extensions before sharing (fixable)
 
-Found 6 issue(s) (6 fixable). Run: gpxo fix testdata/messy.gpx --target komoot -o clean.gpx
+Found 6 issue(s) (6 fixable). Run: gpxlint fix testdata/messy.gpx --target komoot -o clean.gpx
 ```
 
 Fix it in one shot (or pipe through stdin/stdout):
 
 ```bash
-gpxo fix messy.gpx --target komoot -o clean.gpx
-gpxo fix messy.gpx --strip-extensions --trim-privacy 300 -o share.gpx
-cat messy.gpx | gpxo fix - > clean.gpx
+gpxlint fix messy.gpx --target komoot -o clean.gpx
+gpxlint fix messy.gpx --strip-extensions --trim-privacy 300 -o share.gpx
+cat messy.gpx | gpxlint fix - > clean.gpx
 ```
 
 ## Rules
@@ -48,20 +48,20 @@ cat messy.gpx | gpxo fix - > clean.gpx
 
 ## OpenStreetMap Surface & Access Audit (`--osm`)
 
-`gpxo` is 100% offline by default. Pass `--osm` (or `--profile <road|gravel|mtb|run>`) to audit surfaces, access restrictions, and locked barriers against OpenStreetMap via the Overpass API:
+`gpxlint` is 100% offline by default. Pass `--osm` (or `--profile <road|gravel|mtb|run>`) to audit surfaces, access restrictions, and locked barriers against OpenStreetMap via the Overpass API:
 
 ```bash
 # Gravel audit (default profile): paved & firm gravel OK; warns on grade4/5, mud, steps, private roads
-gpxo check route.gpx --osm
+gpxlint check route.gpx --osm
 
 # Road bike audit: warns on gravel, cobbles, compacted tracks, and non-cycling paths
-gpxo check route.gpx --profile road
+gpxlint check route.gpx --profile road
 
 # Trail run audit: ignores bicycle=no/steps; warns on foot=no, private access, motorways, alpine terrain
-gpxo check route.gpx --profile run
+gpxlint check route.gpx --profile run
 
 # Surface breakdown in stats
-gpxo stats route.gpx --osm
+gpxlint stats route.gpx --osm
 ```
 
 Example output:
@@ -75,27 +75,47 @@ route.gpx · 42.3 km · ↑ 510m · ↓ 508m · 1,240 pts [osm: gravel]
   km  31.5 [W008] Access restricted: highway=steps (must dismount/carry) (15m)
 ```
 
-Overpass corridor queries are simplified, automatically chunked for long routes, and cached locally for 24 hours (`--no-cache` to force a refresh, `--osm-endpoint` or `GPXO_OVERPASS_URL` to use a custom Overpass instance).
+Overpass corridor queries are simplified, automatically chunked for long routes, and cached locally for 24 hours (`--no-cache` to force a refresh, `--osm-endpoint` or `GPXLINT_OVERPASS_URL` to use a custom Overpass instance).
+
+## Interactive Map Inspector & Clickable Links
+
+Finding out there is a `grade4` track at km 194.7 is only half the battle — you want to see *where* it is on a map.
+
+```bash
+# Print clickable OpenStreetMap URLs next to every spatial finding
+gpxlint check route.gpx --osm --links
+
+# Generate a self-contained interactive HTML map & elevation inspector and open it
+gpxlint view route.gpx --osm --open
+
+# Or emit an HTML report alongside a normal lint check
+gpxlint check route.gpx --osm --html report.html
+```
+
+The generated single-file HTML inspector includes:
+* **Surface-colored route** (paved, firm gravel, rough, unknown, off-network) across **CyclOSM**, **OpenStreetMap**, **OpenTopoMap**, and **Esri Satellite** layers
+* **Numbered clickable issue pins** synced with a filterable sidebar (`All`, `Warnings`, `OSM`, `Geometry`) and direct OpenStreetMap / Google Maps / OSM iD editor links
+* **Interactive elevation profile** — hover to scrub a live marker along the map, click to zoom directly to any climb or warning
 
 ## Install
 
 ### From source (Go 1.22+)
 
 ```bash
-go install github.com/finngebauer/gpxo/cmd/gpxo@latest
+go install github.com/finngebauer/gpxlint/cmd/gpxlint@latest
 ```
 
 ### Local build
 
 ```bash
 make build
-./bin/gpxo check testdata/messy.gpx
+./bin/gpxlint check testdata/messy.gpx
 ```
 
 ### Homebrew (once published via GoReleaser)
 
 ```bash
-brew install finngebauer/tap/gpxo
+brew install finngebauer/tap/gpxlint
 ```
 
 ## Exit codes

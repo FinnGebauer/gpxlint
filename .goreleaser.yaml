@@ -1,6 +1,6 @@
 version: 2
 
-project_name: gpxo
+project_name: gpxlint
 
 before:
   hooks:
@@ -8,8 +8,8 @@ before:
     - go test ./...
 
 builds:
-  - main: ./cmd/gpxo
-    binary: gpxo
+  - main: ./cmd/gpxlint
+    binary: gpxlint
     env:
       - CGO_ENABLED=0
     ldflags:
@@ -33,13 +33,13 @@ checksum:
   name_template: "checksums.txt"
 
 brews:
-  - name: gpxo
+  - name: gpxlint
     repository:
       owner: finngebauer
       name: homebrew-tap
     directory: Formula
-    homepage: "https://github.com/finngebauer/gpxo"
-    description: "GPX Executive Officer — a fast, zero-dependency semantic linter, OSM auditor, and fixer for GPX routes"
+    homepage: "https://github.com/finngebauer/gpxlint"
+    description: "A fast, zero-dependency semantic linter, OSM auditor, and fixer for GPX routes"
     license: "MIT"
     test: |
-      system "#{bin}/gpxo", "version"
+      system "#{bin}/gpxlint", "version"

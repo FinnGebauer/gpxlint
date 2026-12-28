@@ -5,7 +5,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/finngebauer/gpxo/internal/gpx"
+	"github.com/finngebauer/gpxlint/internal/gpx"
 )
 
 const (
@@ -45,6 +45,8 @@ type Finding struct {
 	Severity     string // "warning" or "info"
 	Message      string
 	DistanceKm   *float64
+	Lat          *float64
+	Lon          *float64
 	LengthMeters float64
 	TrackIndex   int
 	SegIndex     int
@@ -52,13 +54,20 @@ type Finding struct {
 	EndIndex     int
 }
 
+// SurfaceSegment is a contiguous polyline run of a single SurfaceClass for map visualization.
+type SurfaceSegment struct {
+	Surface SurfaceClass `json:"surface"`
+	Points  [][2]float64 `json:"points"`
+}
+
 // AuditResult holds the surface summary and findings from an OSM audit.
 type AuditResult struct {
-	Profile     Profile        `json:"profile"`
-	FromCache   bool           `json:"from_cache"`
-	WaysFetched int            `json:"ways_fetched"`
-	Surface     SurfaceSummary `json:"surface"`
-	Findings    []Finding      `json:"-"`
+	Profile         Profile          `json:"profile"`
+	FromCache       bool             `json:"from_cache"`
+	WaysFetched     int              `json:"ways_fetched"`
+	Surface         SurfaceSummary   `json:"surface"`
+	Findings        []Finding        `json:"-"`
+	SurfaceSegments []SurfaceSegment `json:"-"`
 }
 
 type gridKey struct {
@@ -190,6 +199,10 @@ type sample struct {
 	cumStartM float64
 	lengthM   float64
 	ptIndex   int
+	startLat  float64
+	startLon  float64
+	endLat    float64
+	endLon    float64
 	matched   bool
 	wayIdx    int
 	surface   SurfaceClass
@@ -269,11 +282,14 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 				if pointToSegDist(b.xy, xy[i], xy[i+1]) <= barrierSnapRadiusM {
 					reportedBarriers[b.node.ID] = true
 					km := roundKm(cum[i])
+					lat, lon := roundCoord(b.node.Lat), roundCoord(b.node.Lon)
 					res.Findings = append(res.Findings, Finding{
 						Code:       "W008",
 						Severity:   "warning",
 						Message:    fmt.Sprintf("Restricted barrier along route: %s", b.reason),
 						DistanceKm: &km,
+						Lat:        &lat,
+						Lon:        &lon,
 						TrackIndex: trackIdx,
 						SegIndex:   segIdx,
 						PointIndex: i,
@@ -294,7 +310,9 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 			}
 			subLen := segLen / float64(steps)
 			for s := 0; s < steps; s++ {
-				tMid := (float64(s) + 0.5) / float64(steps)
+				t0 := float64(s) / float64(steps)
+				t1 := float64(s+1) / float64(steps)
+				tMid := (t0 + t1) / 2.0
 				mid := gpx.XY{
 					X: xy[i].X + tMid*dx,
 					Y: xy[i].Y + tMid*dy,
@@ -303,6 +321,10 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 					cumStartM: cum[i] + float64(s)*subLen,
 					lengthM:   subLen,
 					ptIndex:   i,
+					startLat:  pts[i].Lat + t0*(pts[i+1].Lat-pts[i].Lat),
+					startLon:  pts[i].Lon + t0*(pts[i+1].Lon-pts[i].Lon),
+					endLat:    pts[i].Lat + t1*(pts[i+1].Lat-pts[i].Lat),
+					endLon:    pts[i].Lon + t1*(pts[i+1].Lon-pts[i].Lon),
 					surface:   SurfaceOffNetwork,
 				}
 				if wi, ok := idx.match(mid, dirX, dirY, prevWayID); ok {
@@ -343,7 +365,8 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 			}
 		}
 
-		// Merge consecutive findings into clean spans
+		// Merge consecutive findings into clean spans & build surface polylines
+		res.SurfaceSegments = append(res.SurfaceSegments, buildSurfaceSegments(samples)...)
 		res.Findings = append(res.Findings, collectAccessFindings(samples, trackIdx, segIdx)...)
 		res.Findings = append(res.Findings, collectSurfaceFindings(samples, profile, trackIdx, segIdx)...)
 		res.Findings = append(res.Findings, collectOffNetworkFindings(samples, trackIdx, segIdx)...)
@@ -387,6 +410,8 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 
 type runSpan struct {
 	startM      float64
+	startLat    float64
+	startLon    float64
 	lengthM     float64
 	startPt     int
 	endPt       int
@@ -394,6 +419,42 @@ type runSpan struct {
 	wayName     string
 	hasSteps    bool
 	reasonCount map[string]float64
+}
+
+func buildSurfaceSegments(samples []sample) []SurfaceSegment {
+	if len(samples) == 0 {
+		return nil
+	}
+	var out []SurfaceSegment
+	cur := SurfaceSegment{
+		Surface: samples[0].surface,
+		Points: [][2]float64{
+			{roundCoord(samples[0].startLat), roundCoord(samples[0].startLon)},
+			{roundCoord(samples[0].endLat), roundCoord(samples[0].endLon)},
+		},
+	}
+	for i := 1; i < len(samples); i++ {
+		s := samples[i]
+		pStart := [2]float64{roundCoord(s.startLat), roundCoord(s.startLon)}
+		pEnd := [2]float64{roundCoord(s.endLat), roundCoord(s.endLon)}
+		if s.surface == cur.Surface {
+			last := cur.Points[len(cur.Points)-1]
+			if last != pStart {
+				cur.Points = append(cur.Points, pStart)
+			}
+			if pEnd != pStart {
+				cur.Points = append(cur.Points, pEnd)
+			}
+		} else {
+			out = append(out, cur)
+			cur = SurfaceSegment{
+				Surface: s.surface,
+				Points:  [][2]float64{pStart, pEnd},
+			}
+		}
+	}
+	out = append(out, cur)
+	return out
 }
 
 func collectAccessFindings(samples []sample, trackIdx, segIdx int) []Finding {
@@ -411,6 +472,7 @@ func collectAccessFindings(samples []sample, trackIdx, segIdx int) []Finding {
 			continue
 		}
 		km := roundKm(sp.startM)
+		lat, lon := roundCoord(sp.startLat), roundCoord(sp.startLon)
 		nameSuffix := ""
 		if sp.wayName != "" {
 			nameSuffix = fmt.Sprintf(" on %q", sp.wayName)
@@ -420,6 +482,8 @@ func collectAccessFindings(samples []sample, trackIdx, segIdx int) []Finding {
 			Severity:     "warning",
 			Message:      fmt.Sprintf("Access restricted: %s%s (%s)", sp.reason, nameSuffix, formatLength(sp.lengthM)),
 			DistanceKm:   &km,
+			Lat:          &lat,
+			Lon:          &lon,
 			LengthMeters: sp.lengthM,
 			TrackIndex:   trackIdx,
 			SegIndex:     segIdx,
@@ -441,6 +505,7 @@ func collectSurfaceFindings(samples []sample, profile Profile, trackIdx, segIdx 
 			continue
 		}
 		km := roundKm(sp.startM)
+		lat, lon := roundCoord(sp.startLat), roundCoord(sp.startLon)
 		nameSuffix := ""
 		if sp.wayName != "" {
 			nameSuffix = fmt.Sprintf(" on %q", sp.wayName)
@@ -450,6 +515,8 @@ func collectSurfaceFindings(samples []sample, profile Profile, trackIdx, segIdx 
 			Severity:     "warning",
 			Message:      fmt.Sprintf("Rough surface for %s: %s%s (%s)", profile, sp.reason, nameSuffix, formatLength(sp.lengthM)),
 			DistanceKm:   &km,
+			Lat:          &lat,
+			Lon:          &lon,
 			LengthMeters: sp.lengthM,
 			TrackIndex:   trackIdx,
 			SegIndex:     segIdx,
@@ -471,11 +538,14 @@ func collectOffNetworkFindings(samples []sample, trackIdx, segIdx int) []Finding
 			continue
 		}
 		km := roundKm(sp.startM)
+		lat, lon := roundCoord(sp.startLat), roundCoord(sp.startLon)
 		out = append(out, Finding{
 			Code:         "W010",
 			Severity:     "info",
 			Message:      fmt.Sprintf("Off OSM road/trail network for %s — unmapped path or GPS drift?", formatLength(sp.lengthM)),
 			DistanceKm:   &km,
+			Lat:          &lat,
+			Lon:          &lon,
 			LengthMeters: sp.lengthM,
 			TrackIndex:   trackIdx,
 			SegIndex:     segIdx,
@@ -517,6 +587,8 @@ func mergeRuns(samples []sample, match func(sample) bool, reasonFn func(sample) 
 			if cur == nil {
 				cur = &runSpan{
 					startM:      s.cumStartM,
+					startLat:    s.startLat,
+					startLon:    s.startLon,
 					lengthM:     s.lengthM,
 					startPt:     s.ptIndex,
 					endPt:       s.ptIndex,
@@ -598,6 +670,10 @@ func roundKm(meters float64) float64 {
 
 func roundPct(p float64) float64 {
 	return math.Round(p*10.0) / 10.0
+}
+
+func roundCoord(c float64) float64 {
+	return math.Round(c*1e5) / 1e5
 }
 
 func formatLength(m float64) string {

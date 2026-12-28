@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/finngebauer/gpxo/internal/osm"
+	"github.com/finngebauer/gpxlint/internal/osm"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -86,5 +86,25 @@ func TestCheckWithMockOSM(t *testing.T) {
 	code = run([]string{"check", tmpGPX, "--profile", "spaceship", "--quiet"})
 	if code != 2 {
 		t.Errorf("invalid profile expected exit code 2, got %d", code)
+	}
+
+	// check --html writes interactive HTML map report
+	htmlPath := filepath.Join(t.TempDir(), "check-map.html")
+	code = run([]string{"check", tmpGPX, "--osm", "--osm-endpoint", mockEndpoint, "--no-cache", "--html", htmlPath, "--links", "--quiet"})
+	if code != 1 {
+		t.Errorf("check --html expected exit code 1, got %d", code)
+	}
+	if data, err := os.ReadFile(htmlPath); err != nil || len(data) < 1000 {
+		t.Errorf("expected non-empty HTML report at %s, err=%v len=%d", htmlPath, err, len(data))
+	}
+
+	// view subcommand writes HTML report and exits 0
+	viewPath := filepath.Join(t.TempDir(), "view-map.html")
+	code = run([]string{"view", tmpGPX, "--osm", "--osm-endpoint", mockEndpoint, "--no-cache", "-o", viewPath, "--quiet"})
+	if code != 0 {
+		t.Errorf("view expected exit code 0, got %d", code)
+	}
+	if data, err := os.ReadFile(viewPath); err != nil || len(data) < 1000 {
+		t.Errorf("expected non-empty view HTML at %s, err=%v len=%d", viewPath, err, len(data))
 	}
 }

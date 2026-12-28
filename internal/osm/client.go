@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/finngebauer/gpxo/internal/gpx"
+	"github.com/finngebauer/gpxlint/internal/gpx"
 )
 
 // DefaultEndpoints lists public Overpass API interpreters tried in order.
@@ -31,7 +31,7 @@ const (
 	queryChunkOverlap      = 2
 	defaultCacheTTL        = 24 * time.Hour
 	defaultHTTPTimeout     = 45 * time.Second
-	userAgent              = "gpxo/0.2 (+https://github.com/finngebauer/gpxo)"
+	userAgent              = "gpxlint/0.2 (+https://github.com/finngebauer/gpxlint)"
 )
 
 // Coord is a WGS84 latitude/longitude pair returned by Overpass.
@@ -95,12 +95,12 @@ type Client struct {
 	NoCache    bool
 }
 
-// NewClient constructs a Client using defaults and optional GPXO_OVERPASS_URL override.
+// NewClient constructs a Client using defaults and optional GPXLINT_OVERPASS_URL override.
 func NewClient(endpoint string, noCache bool) *Client {
 	endpoints := make([]string, 0, len(DefaultEndpoints))
 	if strings.TrimSpace(endpoint) != "" {
 		endpoints = append(endpoints, strings.TrimSpace(endpoint))
-	} else if envURL := strings.TrimSpace(os.Getenv("GPXO_OVERPASS_URL")); envURL != "" {
+	} else if envURL := strings.TrimSpace(os.Getenv("GPXLINT_OVERPASS_URL")); envURL != "" {
 		endpoints = append(endpoints, envURL)
 	} else {
 		endpoints = append(endpoints, DefaultEndpoints...)
@@ -109,7 +109,7 @@ func NewClient(endpoint string, noCache bool) *Client {
 	cacheDir := ""
 	if !noCache {
 		if base, err := os.UserCacheDir(); err == nil && base != "" {
-			cacheDir = filepath.Join(base, "gpxo", "osm")
+			cacheDir = filepath.Join(base, "gpxlint", "osm")
 		}
 	}
 

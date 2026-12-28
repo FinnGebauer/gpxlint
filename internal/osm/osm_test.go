@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/finngebauer/gpxo/internal/gpx"
+	"github.com/finngebauer/gpxlint/internal/gpx"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

@@ -11,7 +11,7 @@ const (
 	SeverityInfo    Severity = "info"
 )
 
-// RuleDef describes a built-in gpxo rule.
+// RuleDef describes a built-in gpxlint rule.
 type RuleDef struct {
 	Code        string   `json:"code"`
 	Name        string   `json:"name"`
@@ -21,7 +21,7 @@ type RuleDef struct {
 	Description string   `json:"description"`
 }
 
-// AllRules is the catalog of all built-in gpxo rules.
+// AllRules is the catalog of all built-in gpxlint rules.
 var AllRules = []RuleDef{
 	{
 		Code:        "E001",
