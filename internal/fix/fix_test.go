@@ -98,3 +98,39 @@ func TestFixResolvesAllFixableIssues(t *testing.T) {
 		t.Fatalf("expected 0 issues after fix, got %+v", after.Issues)
 	}
 }
+
+func TestFixDoesNotNibbleLongOutAndBackOrWaypointDetour(t *testing.T) {
+	const stepM = 50.0
+	degLat := stepM / 111195.0
+	degLon := 1.0 / (111195.0 * math.Cos(55.70*math.Pi/180.0))
+
+	pts := make([]gpx.Point, 0, 120)
+	for i := 0; i < 20; i++ {
+		pts = append(pts, gpx.Point{Lat: 55.70 + float64(i)*degLat, Lon: 12.40, Ele: ele(20)})
+	}
+	// Intentional 1.2 km out-and-back east
+	anchor := pts[len(pts)-1]
+	for s := 1; s <= 24; s++ {
+		pts = append(pts, gpx.Point{Lat: anchor.Lat, Lon: anchor.Lon + float64(s)*50*degLon, Ele: ele(20)})
+	}
+	for s := 23; s >= 0; s-- {
+		pts = append(pts, gpx.Point{Lat: anchor.Lat + 0.00002, Lon: anchor.Lon + float64(s)*50*degLon, Ele: ele(20)})
+	}
+	for i := 20; i < 40; i++ {
+		pts = append(pts, gpx.Point{Lat: 55.70 + float64(i)*degLat, Lon: 12.40, Ele: ele(20)})
+	}
+
+	doc := &gpx.Document{
+		Tracks: []gpx.Track{{Name: "Out and back", Segments: []gpx.Segment{{Points: pts}}}},
+	}
+	cleaned, sum, err := Apply(doc, DefaultOptions())
+	if err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if sum.SpursRemoved != 0 {
+		t.Fatalf("expected 0 spurs removed on intentional 1.2km out-and-back, got %d", sum.SpursRemoved)
+	}
+	if cleaned.TotalPoints() != doc.TotalPoints() {
+		t.Fatalf("points changed unexpectedly: %d -> %d", doc.TotalPoints(), cleaned.TotalPoints())
+	}
+}

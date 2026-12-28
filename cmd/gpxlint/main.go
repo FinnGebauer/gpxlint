@@ -430,6 +430,7 @@ func formatSurfaceLine(s osm.SurfaceSummary) string {
 		{"paved", s.PavedPct, s.PavedMeters},
 		{"firm gravel", s.FirmGravelPct, s.FirmGravelMeters},
 		{"rough", s.RoughPct, s.RoughMeters},
+		{"ferry", s.FerryPct, s.FerryMeters},
 		{"unknown", s.UnknownPct, s.UnknownMeters},
 		{"off-network", s.OffNetworkPct, s.OffNetworkMeters},
 	}

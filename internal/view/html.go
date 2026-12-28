@@ -460,6 +460,7 @@ const htmlTemplate = `<!DOCTYPE html>
     { key: 'paved', label: 'Paved', pctKey: 'paved_pct', mKey: 'paved_meters', color: '#3b82f6' },
     { key: 'firm_gravel', label: 'Firm gravel', pctKey: 'firm_gravel_pct', mKey: 'firm_gravel_meters', color: '#f59e0b' },
     { key: 'rough', label: 'Rough', pctKey: 'rough_pct', mKey: 'rough_meters', color: '#ef4444' },
+    { key: 'ferry', label: 'Ferry', pctKey: 'ferry_pct', mKey: 'ferry_meters', color: '#14b8a6' },
     { key: 'unknown', label: 'Unknown', pctKey: 'unknown_pct', mKey: 'unknown_meters', color: '#64748b' },
     { key: 'off_network', label: 'Off-network', pctKey: 'off_network_pct', mKey: 'off_network_meters', color: '#a855f7' },
   ];
@@ -518,7 +519,7 @@ const htmlTemplate = `<!DOCTYPE html>
       if (!seg.points || seg.points.length < 2) continue;
       const color = SURFACE_COLOR[seg.surface] || '#38bdf8';
       const opts = { color, weight: 4, opacity: 0.95 };
-      if (seg.surface === 'off_network') opts.dashArray = '6 6';
+      if (seg.surface === 'off_network' || seg.surface === 'ferry') opts.dashArray = '6 6';
       L.polyline(seg.points, opts).addTo(map);
     }
   } else {

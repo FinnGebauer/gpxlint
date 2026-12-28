@@ -13,9 +13,10 @@ import (
 // Options configures a lint run.
 type Options struct {
 	Target          string
-	MaxSpurPathM    float64 // Max total out-and-back path length considered a spur (default 1200m => 600m out)
-	MinSpurApexM    float64 // Min apex distance from anchor to distinguish from GPS jitter (default 35m)
-	SpurCloseRadius float64 // Max distance between entry and exit point of spur (default 25m)
+	MaxSpurPathM    float64     // Max total out-and-back path length considered a spur (default 1200m => 600m out)
+	MinSpurApexM    float64     // Min apex distance from anchor to distinguish from GPS jitter (default 35m)
+	SpurCloseRadius float64     // Max distance between entry and exit point of spur (default 25m)
+	Waypoints       []gpx.Point // Waypoints that protect intentional out-and-back detours from W001
 	OSMAudit        *osm.AuditResult
 }
 
@@ -99,17 +100,24 @@ func Check(doc *gpx.Document, filename string, opts Options) (*Report, error) {
 		return report, nil
 	}
 
-	// Lint every track segment
+	if opts.Waypoints == nil && len(doc.Waypoints) > 0 {
+		opts.Waypoints = doc.Waypoints
+	}
+
+	// Lint every track segment with cumulative route distance offset
+	distOffsetM := 0.0
 	for ti, trk := range doc.Tracks {
 		for si, seg := range trk.Segments {
-			issues := checkPointSequence(seg.Points, ti, si, opts)
+			issues, segLen := checkPointSequence(seg.Points, ti, si, distOffsetM, opts)
 			report.Issues = append(report.Issues, issues...)
+			distOffsetM += segLen
 		}
 	}
 	// Lint every route
 	for ri, rte := range doc.Routes {
-		issues := checkPointSequence(rte.Points, ri, -1, opts)
+		issues, segLen := checkPointSequence(rte.Points, ri, -1, distOffsetM, opts)
 		report.Issues = append(report.Issues, issues...)
+		distOffsetM += segLen
 	}
 
 	// File-level W005: Point density bloat
@@ -204,15 +212,18 @@ func coordPtr(p gpx.Point) (*float64, *float64) {
 	return &lat, &lon
 }
 
-func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []Issue {
+func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, distOffsetM float64, opts Options) ([]Issue, float64) {
 	var issues []Issue
 	n := len(pts)
 	if n == 0 {
-		return issues
+		return issues, 0
 	}
 
 	cum := gpx.CumulativeDistances(pts)
 	totalDist := cum[n-1]
+	absKm := func(localM float64) *float64 {
+		return kmPtr(distOffsetM + localM)
+	}
 
 	// E001: Coordinate validity
 	for i, p := range pts {
@@ -221,7 +232,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 				Code:       "E001",
 				Severity:   SeverityError,
 				Message:    fmt.Sprintf("Invalid coordinates (lat=%.6f, lon=%.6f)", p.Lat, p.Lon),
-				DistanceKm: kmPtr(cum[i]),
+				DistanceKm: absKm(cum[i]),
 				TrackIndex: trackIdx,
 				SegIndex:   segIdx,
 				PointIndex: i,
@@ -231,7 +242,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 				Code:       "E001",
 				Severity:   SeverityError,
 				Message:    "Point located at Null Island (0, 0) — likely corrupt GPS record",
-				DistanceKm: kmPtr(cum[i]),
+				DistanceKm: absKm(cum[i]),
 				TrackIndex: trackIdx,
 				SegIndex:   segIdx,
 				PointIndex: i,
@@ -252,7 +263,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 	for i := 0; i < n; i++ {
 		if i > 0 && gpx.Dist(pts[i-1], pts[i]) < 0.1 {
 			if dupCount == 0 {
-				firstDupKm = kmPtr(cum[i])
+				firstDupKm = absKm(cum[i])
 				firstDupLat, firstDupLon = coordPtr(pts[i])
 			}
 			dupCount++
@@ -261,7 +272,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 			ns := t.UnixNano()
 			if lastTimeOK && ns < lastTimeVal {
 				if nonMonoCount == 0 {
-					firstNonMonoKm = kmPtr(cum[i])
+					firstNonMonoKm = absKm(cum[i])
 					firstNonMonoLat, firstNonMonoLon = coordPtr(pts[i])
 				}
 				nonMonoCount++
@@ -312,7 +323,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 				Code:       "W002",
 				Severity:   SeverityWarning,
 				Message:    fmt.Sprintf("GPS teleport spike (%.0fm jump and immediate return)", (dPrev+dNext)/2),
-				DistanceKm: kmPtr(cum[i]),
+				DistanceKm: absKm(cum[i]),
 				Lat:        lat,
 				Lon:        lon,
 				Fixable:    true,
@@ -333,7 +344,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 				Code:       "W002",
 				Severity:   SeverityWarning,
 				Message:    fmt.Sprintf("Large gap (%.2f km) between consecutive points — disconnected segment?", d/1000.0),
-				DistanceKm: kmPtr(cum[i-1]),
+				DistanceKm: absKm(cum[i-1]),
 				Lat:        lat,
 				Lon:        lon,
 				Fixable:    false,
@@ -396,7 +407,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 				Code:       "W003",
 				Severity:   SeverityWarning,
 				Message:    fmt.Sprintf("Elevation spike (%+.0fm over %.0fm) — GPS/DEM glitch", delta, math.Max(dPrev, 1)),
-				DistanceKm: kmPtr(cum[i]),
+				DistanceKm: absKm(cum[i]),
 				Lat:        lat,
 				Lon:        lon,
 				Fixable:    true,
@@ -419,7 +430,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 			Code:       "W001",
 			Severity:   SeverityWarning,
 			Message:    fmt.Sprintf("Out-and-back spur (%.0fm detour) — likely routing artifact", sp.ApexMeters),
-			DistanceKm: kmPtr(cum[sp.Start]),
+			DistanceKm: absKm(cum[sp.Start]),
 			Lat:        lat,
 			Lon:        lon,
 			Fixable:    true,
@@ -450,14 +461,14 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 					continue
 				}
 				if gpx.SegmentsIntersect(pts[a], pts[a+1], pts[b], pts[b+1]) {
-					curKm := cum[a] / 1000.0
+					curKm := (distOffsetM + cum[a]) / 1000.0
 					if lastReportedKm < 0 || curKm-lastReportedKm > 0.1 {
 						lat, lon := coordPtr(pts[a])
 						issues = append(issues, Issue{
 							Code:       "W006",
 							Severity:   SeverityInfo,
-							Message:    fmt.Sprintf("Track self-intersection (crosses km %.1f)", cum[b]/1000.0),
-							DistanceKm: kmPtr(cum[a]),
+							Message:    fmt.Sprintf("Track self-intersection (crosses km %.1f)", (distOffsetM+cum[b])/1000.0),
+							DistanceKm: absKm(cum[a]),
 							Lat:        lat,
 							Lon:        lon,
 							Fixable:    false,
@@ -474,7 +485,7 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, opts Options) []I
 		}
 	}
 
-	return issues
+	return issues, totalDist
 }
 
 // Spur represents a detected out-and-back detour from Start to End.
@@ -553,6 +564,21 @@ func DetectSpurs(pts []gpx.Point, cum []float64, totalDist float64, opts Options
 			continue
 		}
 
+		// Outward stem check: if the track just before i and just after bestJ ALSO retrace
+		// the same path for longer than MaxSpurPathM, this is just the tip of an intentional
+		// long out-and-back (e.g. to a summit/camp), NOT an accidental routing spur!
+		if isTipOfLongOutAndBack(pts, cum, i, bestJ, opts.MaxSpurPathM) {
+			i = bestJ // skip past the turnaround tip without skipping later legs
+			continue
+		}
+
+		// Waypoint protection: if a GPX <wpt> sits near the outer half of this detour,
+		// treat it as an intentional POI/camp/shelter detour rather than an artifact.
+		if isProtectedByWaypoint(pts, i, bestJ, apexIdx, apexDist, opts.Waypoints) {
+			i = bestJ
+			continue
+		}
+
 		spurs = append(spurs, Spur{
 			Start:      i,
 			End:        bestJ,
@@ -563,6 +589,93 @@ func DetectSpurs(pts []gpx.Point, cum []float64, totalDist float64, opts Options
 		i = bestJ // skip past this spur
 	}
 	return spurs
+}
+
+// isTipOfLongOutAndBack expands outward from a candidate turnaround (start..end)
+// to test whether the route retraces the same path beyond maxSpurPathM.
+func isTipOfLongOutAndBack(pts []gpx.Point, cum []float64, start, end int, maxSpurPathM float64) bool {
+	const stemToleranceM = 45.0
+	const lookaheadM = 250.0
+
+	n := len(pts)
+	a, b := start, end
+
+	for {
+		advanced := false
+
+		// Try stepping a backward if pts[a-1] stays close to the forward leg near b
+		if a > 0 {
+			minD := math.MaxFloat64
+			matchB := b
+			for k := b; k < n-1; k++ {
+				if cum[k]-cum[b] > lookaheadM {
+					break
+				}
+				d := gpx.PointToSegmentDistMeters(pts[a-1], pts[k], pts[k+1])
+				if d < minD {
+					minD = d
+					matchB = k + 1
+				}
+			}
+			if minD <= stemToleranceM {
+				a--
+				if matchB > b {
+					b = matchB
+				}
+				advanced = true
+			}
+		}
+
+		// Try stepping b forward if pts[b+1] stays close to the backward leg near a
+		if !advanced && b < n-1 {
+			minD := math.MaxFloat64
+			matchA := a
+			for k := a; k > 0; k-- {
+				if cum[a]-cum[k] > lookaheadM {
+					break
+				}
+				d := gpx.PointToSegmentDistMeters(pts[b+1], pts[k-1], pts[k])
+				if d < minD {
+					minD = d
+					matchA = k - 1
+				}
+			}
+			if minD <= stemToleranceM {
+				b++
+				if matchA < a {
+					a = matchA
+				}
+				advanced = true
+			}
+		}
+
+		if cum[b]-cum[a] > maxSpurPathM {
+			return true
+		}
+		if !advanced {
+			return false
+		}
+	}
+}
+
+// isProtectedByWaypoint returns true if any waypoint lies within 100m of the spur's
+// apex or outer half, indicating an intentional out-and-back POI detour.
+func isProtectedByWaypoint(pts []gpx.Point, start, end, apexIdx int, apexDist float64, wpts []gpx.Point) bool {
+	if len(wpts) == 0 {
+		return false
+	}
+	const protectRadiusM = 100.0
+	for _, w := range wpts {
+		if gpx.Dist(pts[apexIdx], w) <= protectRadiusM {
+			return true
+		}
+		for k := start + 1; k < end; k++ {
+			if gpx.Dist(pts[start], pts[k]) >= 0.5*apexDist && gpx.Dist(pts[k], w) <= protectRadiusM {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func checkPrivacyMetadata(doc *gpx.Document) *Issue {

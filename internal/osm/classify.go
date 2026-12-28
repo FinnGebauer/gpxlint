@@ -39,6 +39,7 @@ const (
 	SurfacePaved      SurfaceClass = "paved"
 	SurfaceFirmGravel SurfaceClass = "firm_gravel"
 	SurfaceRough      SurfaceClass = "rough"
+	SurfaceFerry      SurfaceClass = "ferry"
 	SurfaceUnknown    SurfaceClass = "unknown"
 	SurfaceOffNetwork SurfaceClass = "off_network"
 )
@@ -72,6 +73,9 @@ func isDeniedAccessVal(v string) bool {
 
 // ClassifySurface maps OSM way tags into a coarse SurfaceClass.
 func ClassifySurface(tags map[string]string) SurfaceClass {
+	if tagLower(tags, "route") == "ferry" {
+		return SurfaceFerry
+	}
 	hw := tagLower(tags, "highway")
 	surf := tagLower(tags, "surface")
 	tt := tagLower(tags, "tracktype")
@@ -127,6 +131,18 @@ func ClassifySurface(tags map[string]string) SurfaceClass {
 // CheckAccess evaluates whether an OSM way has restricted/prohibited access for the profile.
 // Returns (humanReason, isBlocked).
 func CheckAccess(tags map[string]string, profile Profile) (string, bool) {
+	if tagLower(tags, "route") == "ferry" {
+		bicycle := tagLower(tags, "bicycle")
+		foot := tagLower(tags, "foot")
+		if profile.isCycling() && (bicycle == "no" || bicycle == "private") {
+			return fmt.Sprintf("route=ferry (bicycle=%s)", bicycle), true
+		}
+		if profile == ProfileRun && (foot == "no" || foot == "private") {
+			return fmt.Sprintf("route=ferry (foot=%s)", foot), true
+		}
+		return "", false
+	}
+
 	hw := tagLower(tags, "highway")
 	access := tagLower(tags, "access")
 	bicycle := tagLower(tags, "bicycle")
@@ -194,6 +210,9 @@ func CheckAccess(tags map[string]string, profile Profile) (string, bool) {
 // CheckSurface evaluates whether an OSM way's surface or technical difficulty is unsuited
 // for the chosen profile. Returns (humanReason, isRough).
 func CheckSurface(tags map[string]string, profile Profile) (string, bool) {
+	if tagLower(tags, "route") == "ferry" {
+		return "", false
+	}
 	hw := tagLower(tags, "highway")
 	surf := tagLower(tags, "surface")
 	tt := tagLower(tags, "tracktype")

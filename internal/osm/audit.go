@@ -29,12 +29,14 @@ type SurfaceSummary struct {
 	PavedMeters      float64 `json:"paved_meters"`
 	FirmGravelMeters float64 `json:"firm_gravel_meters"`
 	RoughMeters      float64 `json:"rough_meters"`
+	FerryMeters      float64 `json:"ferry_meters,omitempty"`
 	UnknownMeters    float64 `json:"unknown_meters"`
 	OffNetworkMeters float64 `json:"off_network_meters"`
 
 	PavedPct      float64 `json:"paved_pct"`
 	FirmGravelPct float64 `json:"firm_gravel_pct"`
 	RoughPct      float64 `json:"rough_pct"`
+	FerryPct      float64 `json:"ferry_pct,omitempty"`
 	UnknownPct    float64 `json:"unknown_pct"`
 	OffNetworkPct float64 `json:"off_network_pct"`
 }
@@ -254,10 +256,10 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 	}
 	reportedBarriers := make(map[int64]bool)
 
-	auditSeq := func(pts []gpx.Point, trackIdx, segIdx int) {
+	auditSeq := func(pts []gpx.Point, trackIdx, segIdx int, distOffsetM float64) float64 {
 		n := len(pts)
 		if n < 2 {
-			return
+			return 0
 		}
 		cum := gpx.CumulativeDistances(pts)
 		xy := make([]gpx.XY, n)
@@ -281,7 +283,7 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 				}
 				if pointToSegDist(b.xy, xy[i], xy[i+1]) <= barrierSnapRadiusM {
 					reportedBarriers[b.node.ID] = true
-					km := roundKm(cum[i])
+					km := roundKm(distOffsetM + cum[i])
 					lat, lon := roundCoord(b.node.Lat), roundCoord(b.node.Lon)
 					res.Findings = append(res.Findings, Finding{
 						Code:       "W008",
@@ -318,7 +320,7 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 					Y: xy[i].Y + tMid*dy,
 				}
 				smp := sample{
-					cumStartM: cum[i] + float64(s)*subLen,
+					cumStartM: distOffsetM + cum[i] + float64(s)*subLen,
 					lengthM:   subLen,
 					ptIndex:   i,
 					startLat:  pts[i].Lat + t0*(pts[i+1].Lat-pts[i].Lat),
@@ -357,6 +359,8 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 					res.Surface.FirmGravelMeters += subLen
 				case SurfaceRough:
 					res.Surface.RoughMeters += subLen
+				case SurfaceFerry:
+					res.Surface.FerryMeters += subLen
 				case SurfaceUnknown:
 					res.Surface.UnknownMeters += subLen
 				default:
@@ -370,15 +374,17 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 		res.Findings = append(res.Findings, collectAccessFindings(samples, trackIdx, segIdx)...)
 		res.Findings = append(res.Findings, collectSurfaceFindings(samples, profile, trackIdx, segIdx)...)
 		res.Findings = append(res.Findings, collectOffNetworkFindings(samples, trackIdx, segIdx)...)
+		return cum[n-1]
 	}
 
+	distOffsetM := 0.0
 	for ti, trk := range doc.Tracks {
 		for si, seg := range trk.Segments {
-			auditSeq(seg.Points, ti, si)
+			distOffsetM += auditSeq(seg.Points, ti, si, distOffsetM)
 		}
 	}
 	for ri, rte := range doc.Routes {
-		auditSeq(rte.Points, ri, -1)
+		distOffsetM += auditSeq(rte.Points, ri, -1, distOffsetM)
 	}
 
 	// Finalize surface percentages
@@ -387,12 +393,13 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 		res.Surface.PavedPct = roundPct(100 * res.Surface.PavedMeters / t)
 		res.Surface.FirmGravelPct = roundPct(100 * res.Surface.FirmGravelMeters / t)
 		res.Surface.RoughPct = roundPct(100 * res.Surface.RoughMeters / t)
+		res.Surface.FerryPct = roundPct(100 * res.Surface.FerryMeters / t)
 		res.Surface.UnknownPct = roundPct(100 * res.Surface.UnknownMeters / t)
 		res.Surface.OffNetworkPct = roundPct(100 * res.Surface.OffNetworkMeters / t)
 	}
 
-	// File-level W011: High share of unknown surface on matched ways
-	matchedM := res.Surface.TotalMeters - res.Surface.OffNetworkMeters
+	// File-level W011: High share of unknown surface on matched land ways
+	matchedM := res.Surface.TotalMeters - res.Surface.OffNetworkMeters - res.Surface.FerryMeters
 	if matchedM >= 500 {
 		unkPct := 100 * res.Surface.UnknownMeters / matchedM
 		if unkPct >= unknownSurfaceWarnP {

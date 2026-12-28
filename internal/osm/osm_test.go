@@ -361,3 +361,46 @@ func TestSplitPolylineChunks(t *testing.T) {
 		t.Errorf("last chunk must end at final coordinate")
 	}
 }
+
+func TestFerryClassificationAndAccess(t *testing.T) {
+	const lat = 48.0
+	doc := makeEastTrack(lat, 11.000, 11.008, 20)
+
+	net := &NetworkData{
+		Ways: []Way{
+			{
+				ID:       200,
+				Tags:     map[string]string{"route": "ferry", "name": "Helsingborg–Helsingør"},
+				Geometry: []Coord{{lat, 11.000}, {lat, 11.004}},
+			},
+			{
+				ID:       201,
+				Tags:     map[string]string{"route": "ferry", "bicycle": "no", "name": "Foot Ferry"},
+				Geometry: []Coord{{lat, 11.004}, {lat, 11.008}},
+			},
+		},
+	}
+
+	gravelRes := Audit(doc, net, ProfileGravel)
+	if gravelRes.Surface.FerryPct < 95 {
+		t.Errorf("expected ~100%% ferry, got %.1f%%", gravelRes.Surface.FerryPct)
+	}
+	w008 := 0
+	for _, f := range gravelRes.Findings {
+		if f.Code == "W010" || f.Code == "W009" {
+			t.Errorf("ferry should not trigger %s: %+v", f.Code, f)
+		}
+		if f.Code == "W008" {
+			w008++
+		}
+	}
+	if w008 != 1 {
+		t.Errorf("expected 1 W008 for bicycle=no ferry on gravel, got %d", w008)
+	}
+
+	// Run profile should have 0 warnings on both ferries
+	runRes := Audit(doc, net, ProfileRun)
+	if len(runRes.Findings) != 0 {
+		t.Errorf("expected 0 findings for run on ferries, got %+v", runRes.Findings)
+	}
+}

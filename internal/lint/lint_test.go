@@ -226,3 +226,86 @@ func TestOSMAuditMergesAndSortsByDistance(t *testing.T) {
 		t.Errorf("expected 2 warnings & 1 info, got %d / %d", rep.WarningCount, rep.InfoCount)
 	}
 }
+
+func TestLongIntentionalOutAndBackNotFlaggedW001(t *testing.T) {
+	// 2 km north, then a 1.2 km east-and-back (2.4 km round trip > MaxSpurPathM 1200m), then 2 km north.
+	pts := makeStraightTrack(40, 50)
+	anchor := pts[20]
+	degLon := 1.0 / (111195.0 * math.Cos(anchor.Lat*math.Pi/180.0))
+
+	var detour []gpx.Point
+	for step := 1; step <= 24; step++ { // 1200m east
+		detour = append(detour, gpx.Point{Lat: anchor.Lat, Lon: anchor.Lon + float64(step)*50*degLon, Ele: ele(20)})
+	}
+	for step := 23; step >= 0; step-- { // 1200m back west
+		detour = append(detour, gpx.Point{Lat: anchor.Lat + 0.00002, Lon: anchor.Lon + float64(step)*50*degLon, Ele: ele(20)})
+	}
+
+	combined := append([]gpx.Point{}, pts[:21]...)
+	combined = append(combined, detour...)
+	combined = append(combined, pts[21:]...)
+
+	rep, err := Check(docFromPoints(combined), "out-and-back.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if hasCode(rep, "W001") {
+		t.Fatalf("false positive W001 on intentional 1.2km out-and-back: %+v", rep.Issues)
+	}
+}
+
+func TestWaypointProtectedSpurNotFlaggedW001(t *testing.T) {
+	pts := makeStraightTrack(40, 50)
+	anchor := pts[20]
+	degLon := 1.0 / (111195.0 * math.Cos(anchor.Lat*math.Pi/180.0))
+	apex := gpx.Point{Lat: anchor.Lat, Lon: anchor.Lon + 120*degLon, Ele: ele(20)}
+	spur := []gpx.Point{
+		{Lat: anchor.Lat, Lon: anchor.Lon + 60*degLon, Ele: ele(20)},
+		apex,
+		{Lat: anchor.Lat + 0.00001, Lon: anchor.Lon + 60*degLon, Ele: ele(20)},
+		{Lat: anchor.Lat + 0.00002, Lon: anchor.Lon, Ele: ele(20)},
+	}
+	combined := append([]gpx.Point{}, pts[:21]...)
+	combined = append(combined, spur...)
+	combined = append(combined, pts[21:]...)
+
+	doc := docFromPoints(combined)
+	doc.Waypoints = []gpx.Point{{Lat: apex.Lat, Lon: apex.Lon, Name: "Wind Shelter"}}
+
+	rep, err := Check(doc, "shelter.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if hasCode(rep, "W001") {
+		t.Fatalf("waypoint-protected spur should not trigger W001: %+v", rep.Issues)
+	}
+}
+
+func TestMultiSegmentCumulativeDistanceKm(t *testing.T) {
+	seg1 := makeStraightTrack(41, 50) // 2.0 km
+	seg2 := makeStraightTrack(41, 50) // 2.0 km
+	seg2[10].Ele = ele(120.0)         // elevation spike 0.5 km into seg2 -> cumulative 2.5 km
+
+	doc := &gpx.Document{
+		Tracks: []gpx.Track{{
+			Name:     "Multi-seg",
+			Segments: []gpx.Segment{{Points: seg1}, {Points: seg2}},
+		}},
+	}
+	rep, err := Check(doc, "multi.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	found := false
+	for _, iss := range rep.Issues {
+		if iss.Code == "W003" && iss.DistanceKm != nil {
+			found = true
+			if math.Abs(*iss.DistanceKm-2.5) > 0.2 {
+				t.Errorf("expected cumulative km ~2.5, got %.1f", *iss.DistanceKm)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected W003 issue on seg2, got %+v", rep.Issues)
+	}
+}

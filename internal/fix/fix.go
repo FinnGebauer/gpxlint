@@ -58,6 +58,7 @@ func Apply(doc *gpx.Document, opts Options) (*gpx.Document, Summary, error) {
 
 	lintOpts := lint.DefaultOptions()
 	lintOpts.Target = preset.Name
+	lintOpts.Waypoints = out.Waypoints
 	if opts.MinSpurApexM > 0 {
 		lintOpts.MinSpurApexM = opts.MinSpurApexM
 	}
@@ -101,23 +102,27 @@ func Apply(doc *gpx.Document, opts Options) (*gpx.Document, Summary, error) {
 			sum.TeleportsRemoved += removed
 		}
 
-		// 3. Snip out-and-back spurs until convergence (up to 5 passes for nested artifacts)
+		// 3. Snip accidental out-and-back spurs (single pass matching `check`, protecting
+		// intentional long out-and-backs and waypoint detours)
 		if !opts.KeepSpurs {
-			for pass := 0; pass < 5; pass++ {
-				cum := gpx.CumulativeDistances(pts)
-				total := 0.0
-				if len(cum) > 0 {
-					total = cum[len(cum)-1]
-				}
-				spurs := lint.DetectSpurs(pts, cum, total, lintOpts)
-				if len(spurs) == 0 {
-					break
-				}
+			cum := gpx.CumulativeDistances(pts)
+			total := 0.0
+			if len(cum) > 0 {
+				total = cum[len(cum)-1]
+			}
+			if spurs := lint.DetectSpurs(pts, cum, total, lintOpts); len(spurs) > 0 {
 				var ptsRemoved int
 				pts, ptsRemoved = removeSpurs(pts, spurs)
 				sum.SpursRemoved += len(spurs)
 				sum.SpurPointsRemoved += ptsRemoved
 			}
+		}
+
+		// Clean any duplicate points created at the weld after teleport/spur removal
+		if !opts.KeepDuplicates && (sum.TeleportsRemoved > 0 || sum.SpursRemoved > 0) {
+			var weldDups int
+			pts, weldDups = removeDuplicates(pts)
+			sum.DuplicatesRemoved += weldDups
 		}
 
 		// 4. Repair missing elevation & elevation spikes

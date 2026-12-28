@@ -266,8 +266,8 @@ func buildOverpassQuery(coords []Coord, wayRadiusM, barrierRadiusM float64) stri
 	}
 	coordStr := coordBuf.String()
 	return fmt.Sprintf(
-		"[out:json][timeout:30];\n(\n  way[\"highway\"](around:%.0f,%s);\n  node[\"barrier\"][\"access\"~\"^(no|private)$\"](around:%.0f,%s);\n);\nout tags geom;",
-		wayRadiusM, coordStr, barrierRadiusM, coordStr,
+		"[out:json][timeout:30];\n(\n  way[\"highway\"](around:%.0f,%s);\n  way[\"route\"=\"ferry\"](around:%.0f,%s);\n  node[\"barrier\"][\"access\"~\"^(no|private)$\"](around:%.0f,%s);\n);\nout tags geom;",
+		wayRadiusM, coordStr, wayRadiusM, coordStr, barrierRadiusM, coordStr,
 	)
 }
 
