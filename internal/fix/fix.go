@@ -215,23 +215,23 @@ func removeTeleports(pts []gpx.Point) ([]gpx.Point, int) {
 	if len(pts) < 3 {
 		return pts, 0
 	}
-	out := make([]gpx.Point, 0, len(pts))
-	out = append(out, pts[0])
+	drop := make([]bool, len(pts))
 	removed := 0
 	for i := 1; i < len(pts)-1; i++ {
-		prev := out[len(out)-1]
-		cur := pts[i]
-		next := pts[i+1]
-		dPrev := gpx.Dist(prev, cur)
-		dNext := gpx.Dist(cur, next)
-		dBridge := gpx.Dist(prev, next)
-		if dPrev > 150 && dNext > 150 && dBridge < 0.25*(dPrev+dNext) {
+		if _, ok := lint.IsTeleportSpike(pts, i); ok {
+			drop[i] = true
 			removed++
-			continue
 		}
-		out = append(out, cur)
 	}
-	out = append(out, pts[len(pts)-1])
+	if removed == 0 {
+		return pts, 0
+	}
+	out := make([]gpx.Point, 0, len(pts)-removed)
+	for i, p := range pts {
+		if !drop[i] {
+			out = append(out, p)
+		}
+	}
 	return out, removed
 }
 

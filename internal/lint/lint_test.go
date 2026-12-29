@@ -309,3 +309,24 @@ func TestMultiSegmentCumulativeDistanceKm(t *testing.T) {
 		t.Fatalf("expected W003 issue on seg2, got %+v", rep.Issues)
 	}
 }
+
+func TestSparseOutAndBackTurnaroundNotTeleportW002(t *testing.T) {
+	// Sparse planned Komoot-style out-and-back (250m steps at normal cycling speed)
+	degLat := 250.0 / 111195.0
+	pts := []gpx.Point{
+		{Lat: 56.50, Lon: 12.95, Ele: ele(20), Time: "2026-10-17T10:00:00Z"},
+		{Lat: 56.50 + 1*degLat, Lon: 12.95, Ele: ele(20), Time: "2026-10-17T10:00:45Z"},
+		{Lat: 56.50 + 2*degLat, Lon: 12.95, Ele: ele(20), Time: "2026-10-17T10:01:30Z"},
+		{Lat: 56.50 + 3*degLat, Lon: 12.95, Ele: ele(20), Time: "2026-10-17T10:02:15Z"}, // turnaround apex
+		{Lat: 56.50 + 2*degLat, Lon: 12.95, Ele: ele(20), Time: "2026-10-17T10:03:00Z"},
+		{Lat: 56.50 + 1*degLat, Lon: 12.95, Ele: ele(20), Time: "2026-10-17T10:03:45Z"},
+		{Lat: 56.50, Lon: 12.95, Ele: ele(20), Time: "2026-10-17T10:04:30Z"},
+	}
+	rep, err := Check(docFromPoints(pts), "turnaround.gpx", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if hasCode(rep, "W002") {
+		t.Fatalf("sparse out-and-back turnaround should not trigger W002 teleport: %+v", rep.Issues)
+	}
+}

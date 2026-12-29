@@ -77,15 +77,26 @@ func WriteHTMLFile(path string, doc *gpx.Document, report *lint.Report) error {
 }
 
 func buildPayload(doc *gpx.Document, report *lint.Report) payload {
+	displayName := filepath.Base(report.File)
+	if doc != nil {
+		if doc.Metadata != nil && strings.TrimSpace(doc.Metadata.Name) != "" {
+			displayName = strings.TrimSpace(doc.Metadata.Name)
+		} else if len(doc.Tracks) > 0 && strings.TrimSpace(doc.Tracks[0].Name) != "" {
+			displayName = strings.TrimSpace(doc.Tracks[0].Name)
+		} else if len(doc.Routes) > 0 && strings.TrimSpace(doc.Routes[0].Name) != "" {
+			displayName = strings.TrimSpace(doc.Routes[0].Name)
+		}
+	}
+	if displayName == "" || displayName == "." {
+		displayName = "route.gpx"
+	}
+
 	p := payload{
 		File:     report.File,
-		BaseName: filepath.Base(report.File),
+		BaseName: displayName,
 		Target:   report.Target,
 		Stats:    report.Stats,
 		Issues:   report.Issues,
-	}
-	if p.BaseName == "" || p.BaseName == "." {
-		p.BaseName = "route.gpx"
 	}
 
 	if report.OSM != nil {

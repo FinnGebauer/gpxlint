@@ -340,16 +340,13 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, distOffsetM float
 	// W002: GPS teleport spikes & large gaps
 	spikeSet := make(map[int]bool)
 	for i := 1; i < n-1; i++ {
-		dPrev := gpx.Dist(pts[i-1], pts[i])
-		dNext := gpx.Dist(pts[i], pts[i+1])
-		dBridge := gpx.Dist(pts[i-1], pts[i+1])
-		if dPrev > 150 && dNext > 150 && dBridge < 0.25*(dPrev+dNext) {
+		if jumpM, ok := IsTeleportSpike(pts, i); ok {
 			spikeSet[i] = true
 			lat, lon := coordPtr(pts[i])
 			issues = append(issues, Issue{
 				Code:       "W002",
 				Severity:   SeverityWarning,
-				Message:    fmt.Sprintf("GPS teleport spike (%.0fm jump and immediate return)", (dPrev+dNext)/2),
+				Message:    fmt.Sprintf("GPS teleport spike (%.0fm jump and immediate return)", jumpM),
 				DistanceKm: absKm(cum[i]),
 				Lat:        lat,
 				Lon:        lon,
@@ -554,51 +551,163 @@ func checkPointSequence(pts []gpx.Point, trackIdx, segIdx int, distOffsetM float
 		})
 	}
 
-	// W006: Track self-intersections (figure-8 crossings)
+	// W006: Track self-intersections (figure-8 crossings) via spatial grid
 	if n >= 8 && totalDist > 200 {
-		lastReportedKm := -1.0
-		for a := 0; a < n-4; a++ {
-			if inSpur[a] || inSpur[a+1] || spikeSet[a] || spikeSet[a+1] {
-				continue
-			}
-			for b := a + 4; b < n-1; b++ {
-				if inSpur[b] || inSpur[b+1] || spikeSet[b] || spikeSet[b+1] {
-					continue
-				}
-				// Must be separated by at least 150m along the track
-				if cum[b]-cum[a] < 150 {
-					continue
-				}
-				// Ignore natural start/end loop closure within 60m of start & end
-				if cum[a] < 60 && totalDist-cum[b+1] < 60 {
-					continue
-				}
-				if gpx.SegmentsIntersect(pts[a], pts[a+1], pts[b], pts[b+1]) {
-					curKm := (distOffsetM + cum[a]) / 1000.0
-					if lastReportedKm < 0 || curKm-lastReportedKm > 0.1 {
-						lat, lon := coordPtr(pts[a])
-						issues = append(issues, Issue{
-							Code:       "W006",
-							Severity:   SeverityInfo,
-							Message:    fmt.Sprintf("Track self-intersection (crosses km %.1f)", (distOffsetM+cum[b])/1000.0),
-							DistanceKm: absKm(cum[a]),
-							Lat:        lat,
-							Lon:        lon,
-							Fixable:    false,
-							TrackIndex: trackIdx,
-							SegIndex:   segIdx,
-							PointIndex: a,
-							EndIndex:   b,
-						})
-						lastReportedKm = curKm
-					}
-					break
-				}
+		issues = append(issues, detectSelfIntersections(pts, cum, totalDist, distOffsetM, inSpur, spikeSet, trackIdx, segIdx)...)
+	}
+
+	return issues, totalDist
+}
+
+// IsTeleportSpike reports whether pts[i] is a single-point GPS teleport glitch,
+// filtering out legitimate normal-speed out-and-back turnarounds on sparse tracks.
+func IsTeleportSpike(pts []gpx.Point, i int) (float64, bool) {
+	n := len(pts)
+	if i <= 0 || i >= n-1 {
+		return 0, false
+	}
+	dPrev := gpx.Dist(pts[i-1], pts[i])
+	dNext := gpx.Dist(pts[i], pts[i+1])
+	dBridge := gpx.Dist(pts[i-1], pts[i+1])
+	if !(dPrev > 150 && dNext > 150 && dBridge < 0.25*(dPrev+dNext)) {
+		return 0, false
+	}
+
+	// Symmetric turnaround check: if pts[i-2] and pts[i+2] also retrace each other,
+	// pts[i] is the turnaround apex of an intentional out-and-back, not a GPS glitch.
+	if i >= 2 && i+2 < n && gpx.Dist(pts[i-2], pts[i+2]) <= 45.0 {
+		return 0, false
+	}
+
+	// Timestamp speed check: real GPS teleports imply impossible speed (> 40 m/s = 144 km/h).
+	// Normal cycling/running speed on both legs means it's a real route turnaround or spur.
+	tPrev, ok1 := pts[i-1].ParsedTime()
+	tCur, ok2 := pts[i].ParsedTime()
+	tNext, ok3 := pts[i+1].ParsedTime()
+	if ok1 && ok2 && ok3 {
+		dt1 := tCur.Sub(tPrev).Seconds()
+		dt2 := tNext.Sub(tCur).Seconds()
+		if dt1 > 0 && dt2 > 0 && dPrev/dt1 < 40.0 && dNext/dt2 < 40.0 {
+			return 0, false
+		}
+	}
+
+	return (dPrev + dNext) / 2, true
+}
+
+func detectSelfIntersections(pts []gpx.Point, cum []float64, totalDist, distOffsetM float64, inSpur []bool, spikeSet map[int]bool, trackIdx, segIdx int) []Issue {
+	const cellSizeM = 200.0
+	const minSinAngle = 0.25 // ~14.5 deg; ignores parallel/anti-parallel weaving along out-and-backs
+
+	n := len(pts)
+	refLat, refLon := pts[n/2].Lat, pts[n/2].Lon
+	xy := make([]gpx.XY, n)
+	for i, p := range pts {
+		xy[i] = gpx.Project(p, refLat, refLon)
+	}
+
+	type cellKey struct{ gx, gy int }
+	grid := make(map[cellKey][]int, n)
+	validSeg := make([]bool, n-1)
+	segUX := make([]float64, n-1)
+	segUY := make([]float64, n-1)
+
+	for a := 0; a < n-1; a++ {
+		if inSpur[a] || inSpur[a+1] || spikeSet[a] || spikeSet[a+1] {
+			continue
+		}
+		dx, dy := xy[a+1].X-xy[a].X, xy[a+1].Y-xy[a].Y
+		l := math.Hypot(dx, dy)
+		if l < 0.01 {
+			continue
+		}
+		validSeg[a] = true
+		segUX[a] = dx / l
+		segUY[a] = dy / l
+
+		gx0 := int(math.Floor(math.Min(xy[a].X, xy[a+1].X) / cellSizeM))
+		gx1 := int(math.Floor(math.Max(xy[a].X, xy[a+1].X) / cellSizeM))
+		gy0 := int(math.Floor(math.Min(xy[a].Y, xy[a+1].Y) / cellSizeM))
+		gy1 := int(math.Floor(math.Max(xy[a].Y, xy[a+1].Y) / cellSizeM))
+		// Cap span for ultra-long gap segments so we never flood the grid
+		if (gx1-gx0+1)*(gy1-gy0+1) > 400 {
+			continue
+		}
+		for gx := gx0; gx <= gx1; gx++ {
+			for gy := gy0; gy <= gy1; gy++ {
+				k := cellKey{gx: gx, gy: gy}
+				grid[k] = append(grid[k], a)
 			}
 		}
 	}
 
-	return issues, totalDist
+	var issues []Issue
+	lastReportedKm := -1.0
+	checked := make(map[int]int) // b -> last 'a' checked, avoids per-a map allocations
+
+	for a := 0; a < n-4; a++ {
+		if !validSeg[a] {
+			continue
+		}
+		gx0 := int(math.Floor(math.Min(xy[a].X, xy[a+1].X) / cellSizeM))
+		gx1 := int(math.Floor(math.Max(xy[a].X, xy[a+1].X) / cellSizeM))
+		gy0 := int(math.Floor(math.Min(xy[a].Y, xy[a+1].Y) / cellSizeM))
+		gy1 := int(math.Floor(math.Max(xy[a].Y, xy[a+1].Y) / cellSizeM))
+		if (gx1-gx0+1)*(gy1-gy0+1) > 400 {
+			continue
+		}
+
+		bestB := -1
+		for gx := gx0; gx <= gx1; gx++ {
+			for gy := gy0; gy <= gy1; gy++ {
+				for _, b := range grid[cellKey{gx: gx, gy: gy}] {
+					if b < a+4 || (bestB >= 0 && b >= bestB) {
+						continue
+					}
+					if checked[b] == a+1 {
+						continue
+					}
+					checked[b] = a + 1
+					if cum[b]-cum[a] < 150 {
+						continue
+					}
+					if cum[a] < 60 && totalDist-cum[b+1] < 60 {
+						continue
+					}
+					// Reject nearly parallel/anti-parallel crossings (weaving along out-and-backs)
+					sinTheta := math.Abs(segUX[a]*segUY[b] - segUY[a]*segUX[b])
+					if sinTheta < minSinAngle {
+						continue
+					}
+					if gpx.SegmentsIntersect(pts[a], pts[a+1], pts[b], pts[b+1]) {
+						bestB = b
+					}
+				}
+			}
+		}
+
+		if bestB >= 0 {
+			curKm := (distOffsetM + cum[a]) / 1000.0
+			if lastReportedKm < 0 || curKm-lastReportedKm > 0.3 {
+				lat, lon := coordPtr(pts[a])
+				issues = append(issues, Issue{
+					Code:       "W006",
+					Severity:   SeverityInfo,
+					Message:    fmt.Sprintf("Track self-intersection (crosses km %.1f)", (distOffsetM+cum[bestB])/1000.0),
+					DistanceKm: kmPtr(distOffsetM + cum[a]),
+					Lat:        lat,
+					Lon:        lon,
+					Fixable:    false,
+					TrackIndex: trackIdx,
+					SegIndex:   segIdx,
+					PointIndex: a,
+					EndIndex:   bestB,
+				})
+				lastReportedKm = curKm
+			}
+		}
+	}
+	return issues
 }
 
 // Spur represents a detected out-and-back detour from Start to End.
