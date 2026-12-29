@@ -23,11 +23,13 @@ builds:
       - arm64
 
 archives:
-  - format: tar.gz
+  - formats:
+      - tar.gz
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     format_overrides:
       - goos: windows
-        format: zip
+        formats:
+          - zip
 
 checksum:
   name_template: "checksums.txt"
@@ -35,11 +37,13 @@ checksum:
 brews:
   - name: gpxlint
     repository:
-      owner: finngebauer
+      owner: FinnGebauer
       name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    skip_upload: "{{ if .Env.HOMEBREW_TAP_GITHUB_TOKEN }}false{{ else }}true{{ end }}"
     directory: Formula
-    homepage: "https://github.com/finngebauer/gpxlint"
-    description: "A fast, zero-dependency semantic linter, OSM auditor, and fixer for GPX routes"
+    homepage: "https://github.com/FinnGebauer/gpxlint"
+    description: "A fast, zero-dependency semantic linter, OSM surface/access auditor, interactive map inspector, and auto-fixer for GPX routes"
     license: "MIT"
     test: |
       system "#{bin}/gpxlint", "version"

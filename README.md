@@ -132,7 +132,7 @@ make build
 ./bin/gpxlint check testdata/messy.gpx
 ```
 
-### Homebrew (once published via GoReleaser)
+### Homebrew (macOS / Linux)
 
 ```bash
 brew install finngebauer/tap/gpxlint

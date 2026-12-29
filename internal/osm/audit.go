@@ -276,28 +276,8 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 				continue
 			}
 
-			// Check barriers near segment i -> i+1
-			for _, b := range barriers {
-				if reportedBarriers[b.node.ID] {
-					continue
-				}
-				if pointToSegDist(b.xy, xy[i], xy[i+1]) <= barrierSnapRadiusM {
-					reportedBarriers[b.node.ID] = true
-					km := roundKm(distOffsetM + cum[i])
-					lat, lon := roundCoord(b.node.Lat), roundCoord(b.node.Lon)
-					res.Findings = append(res.Findings, Finding{
-						Code:       "W008",
-						Severity:   "warning",
-						Message:    fmt.Sprintf("Restricted barrier along route: %s", b.reason),
-						DistanceKm: &km,
-						Lat:        &lat,
-						Lon:        &lon,
-						TrackIndex: trackIdx,
-						SegIndex:   segIdx,
-						PointIndex: i,
-					})
-				}
-			}
+			// Check barriers that actually sit on the matched OSM way (not a side driveway beside the road)
+			// Deferred to per-sample matching below once we know the matched way.
 
 			dx, dy := xy[i+1].X-xy[i].X, xy[i+1].Y-xy[i].Y
 			xyLen := math.Hypot(dx, dy)
@@ -344,6 +324,28 @@ func Audit(doc *gpx.Document, net *NetworkData, profile Profile) *AuditResult {
 					if reason, rough := CheckSurface(w.Tags, profile); rough {
 						smp.roughSurface = true
 						smp.roughReason = reason
+					}
+					// Report restricted barrier nodes that lie on this matched way AND near the track segment
+					for _, b := range barriers {
+						if reportedBarriers[b.node.ID] {
+							continue
+						}
+						if pointToSegDist(b.xy, xy[i], xy[i+1]) <= barrierSnapRadiusM && barrierOnWay(b.node, w) {
+							reportedBarriers[b.node.ID] = true
+							km := roundKm(distOffsetM + cum[i])
+							lat, lon := roundCoord(b.node.Lat), roundCoord(b.node.Lon)
+							res.Findings = append(res.Findings, Finding{
+								Code:       "W008",
+								Severity:   "warning",
+								Message:    fmt.Sprintf("Restricted barrier along route: %s", b.reason),
+								DistanceKm: &km,
+								Lat:        &lat,
+								Lon:        &lon,
+								TrackIndex: trackIdx,
+								SegIndex:   segIdx,
+								PointIndex: i,
+							})
+						}
 					}
 				} else {
 					prevWayID = 0
@@ -681,6 +683,25 @@ func roundPct(p float64) float64 {
 
 func roundCoord(c float64) float64 {
 	return math.Round(c*1e5) / 1e5
+}
+
+// barrierOnWay returns true if the barrier node coincides with (within 2m of) a geometry
+// vertex or segment of way w, filtering out private driveway gates beside a main road.
+func barrierOnWay(b BarrierNode, w Way) bool {
+	bp := gpx.Point{Lat: b.Lat, Lon: b.Lon}
+	for _, c := range w.Geometry {
+		if gpx.Haversine(b.Lat, b.Lon, c.Lat, c.Lon) <= 2.0 {
+			return true
+		}
+	}
+	for i := 0; i < len(w.Geometry)-1; i++ {
+		a := gpx.Point{Lat: w.Geometry[i].Lat, Lon: w.Geometry[i].Lon}
+		e := gpx.Point{Lat: w.Geometry[i+1].Lat, Lon: w.Geometry[i+1].Lon}
+		if gpx.PointToSegmentDistMeters(bp, a, e) <= 2.0 {
+			return true
+		}
+	}
+	return false
 }
 
 func formatLength(m float64) string {

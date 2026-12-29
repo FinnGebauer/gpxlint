@@ -525,7 +525,11 @@ func formatSurfaceLine(s osm.SurfaceSummary) string {
 		if b.meters < 50 && b.pct < 0.5 {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("%.0f%% %s (%.1f km)", b.pct, b.label, b.meters/1000.0))
+		pctStr := fmt.Sprintf("%.0f%%", b.pct)
+		if b.pct < 0.5 {
+			pctStr = "<1%"
+		}
+		parts = append(parts, fmt.Sprintf("%s %s (%.1f km)", pctStr, b.label, b.meters/1000.0))
 	}
 	if len(parts) == 0 {
 		return "no matched ways"
